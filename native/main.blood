@@ -1,0 +1,56 @@
+namespace native
+
+// C ABI: int detector_start(void), int detector_process(const uint8_t *, size_t),
+// void detector_stop(void). Start owns configuration and model state. Process must
+// not retain the request bytes; it writes and flushes one response line to stdout.
+// Start and process return 0 on success; diagnostics must not expose request text.
+extern service Detector {
+    fn start() -> i32 = "detector_start";
+    fn process(request: [u8]) -> i32 = "detector_process";
+    fn stop() = "detector_stop";
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { Detector } { run() }
+}
+
+fn run() -> u8 needs { std.sys.Stdio, Detector } {
+    if Detector.start() != 0 {
+        std.sys.Stdio.eprintln("detector startup failed")
+        return 1
+    }
+    defer Detector.stop()
+    try {
+        let input = std.bytes.Bytes.new()
+        let at: u64 = 0
+        while true {
+            let n = std.sys.Stdio.read_in(mut input)?
+            let start: u64 = 0
+            while at < input.len() {
+                if input.view_of()[at] == 10 {
+                    if Detector.process(input.view_of()[start..at]) != 0 {
+                        std.sys.Stdio.eprintln("detector request failed")
+                        return 1
+                    }
+                    start = at + 1
+                }
+                at = at + 1
+            }
+            input.consume(start)
+            at = at - start
+            if n == 0 {
+                if !input.is_empty() && Detector.process(input.view_of()) != 0 {
+                    std.sys.Stdio.eprintln("detector request failed")
+                    return 1
+                }
+                break
+            }
+        }
+        0
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("stdin read failed")
+            1
+        }
+    }
+}

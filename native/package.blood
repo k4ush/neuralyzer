@@ -1,0 +1,12 @@
+Package {
+    name: "native"
+    entry: "native.main"
+    ffi: Ffi {
+        symbols: ["detector_start", "detector_process", "detector_stop"]
+        macos: Link {
+            libs: ["detector"]
+            lib_dirs: ["."]
+            ld_flags: ["-Wl,-rpath,@loader_path"]
+        }
+    }
+}
