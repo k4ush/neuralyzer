@@ -4,6 +4,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 type ObjectValue = Record<string, unknown>;
 const INVALID = Object.freeze({});
 const MAX_TEXT = 32_000;
+const ALIAS = /\[[A-Z][A-Z_]*_[1-9][0-9]*\]/g;
 
 function object(value: unknown): ObjectValue {
   if (value === null || typeof value !== "object" || Array.isArray(value) || Object.getPrototypeOf(value) !== Object.prototype) throw Error("Unsupported object");
@@ -14,8 +15,8 @@ function keys(value: ObjectValue, allowed: string[]) {
   if (Object.keys(value).some(key => !allowed.includes(key))) throw Error("Unsupported field");
 }
 
-// MLX runs on one worker. Queue distinct strings once per outgoing request.
-const queues = new WeakMap<AbortSignal, { results: Map<string, Promise<string>>; tail?: Promise<string> }>();
+// The model processes one input at a time. Queue distinct strings once per request.
+const queues = new WeakMap<AbortSignal, { session: string; issued: Set<string>; results: Map<string, Promise<string>>; tail?: Promise<string> }>();
 
 function scrub(text: unknown, signal?: AbortSignal): Promise<string> {
   if (typeof text !== "string" || !signal) throw Error("Missing request scope");
@@ -23,23 +24,35 @@ function scrub(text: unknown, signal?: AbortSignal): Promise<string> {
   if (!queue) throw Error("Expired request");
   const existing = queue.results.get(text);
   if (existing) return existing;
-  const result = queue.tail ? queue.tail.then(() => postText(text, signal)) : postText(text, signal);
+  if ([...text].length > MAX_TEXT) throw Error("Unsupported text");
+  const parts = text.split(ALIAS);
+  const aliases = [...text.matchAll(ALIAS)].map(match => match[0]);
+  if (aliases.some(alias => !queue.issued.has(alias))) throw Error("Unknown alias");
+  const run = async () => {
+    let result = "";
+    for (let i = 0; i < parts.length; i++) {
+      if (parts[i]) result += await postText("scrub", parts[i], queue.session, signal);
+      if (i < aliases.length) result += aliases[i];
+    }
+    return result;
+  };
+  const result = queue.tail ? queue.tail.then(run) : run();
   queue.results.set(text, result);
   queue.tail = result;
   return result;
 }
 
-async function postText(text: string, signal: AbortSignal): Promise<string> {
-  if (typeof text !== "string" || text.length > MAX_TEXT) throw Error("Unsupported text");
+async function postText(action: "scrub" | "restore", text: string, session: string, signal?: AbortSignal): Promise<string> {
+  if ([...text].length > MAX_TEXT) throw Error("Unsupported text");
   const timeout = AbortSignal.timeout(10_000);
-  const response = await fetch("http://127.0.0.1:8787/scrub", {
-    method: "POST", headers: { "Content-Type": "application/json" },
+  const response = await fetch(`http://127.0.0.1:8787/${action}`, {
+    method: "POST", headers: { "Content-Type": "application/json", "X-Neuralyzer-Session": session },
     body: JSON.stringify({ text }), redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   });
-  if (!response.ok || response.redirected) throw Error("Scrub failed");
+  if (!response.ok || response.redirected) throw Error("Text request failed");
   const result = object(await response.json());
   keys(result, ["text"]);
-  if (typeof result.text !== "string" || result.text.length > MAX_TEXT) throw Error("Invalid scrub response");
+  if (typeof result.text !== "string" || [...result.text].length > MAX_TEXT) throw Error("Invalid text response");
   return result.text;
 }
 
@@ -53,10 +66,7 @@ async function json(value: unknown, signal: AbortSignal | undefined, schema = fa
   if (depth > 64) throw Error("JSON too deep");
   if (typeof value === "string") return schema ? identifier(value, signal) : scrub(value, signal);
   if (value === null || typeof value === "boolean") return value;
-  if (typeof value === "number" && Number.isFinite(value)) {
-    if (!schema && (!Number.isInteger(value) || Math.abs(value) >= 1000)) throw Error("Unsafe numeric argument");
-    return value;
-  }
+  if (typeof value === "number") throw Error("Unsafe numeric value");
   if (Array.isArray(value)) return Promise.all(value.map(item => json(item, signal, schema, depth + 1)));
   const source = object(value);
   const entries = await Promise.all(Object.entries(source).map(async ([key, item]) => {
@@ -163,13 +173,40 @@ async function sanitize(payload: unknown, signal?: AbortSignal): Promise<ObjectV
 }
 
 export default function neuralyzer(pi: ExtensionAPI) {
+  let session: Promise<string> | undefined;
+  let closed = false;
+  const issued = new Set<string>();
+
+  function getSession(): Promise<string> {
+    if (closed) throw Error("Session closed");
+    if (!session) session = (async () => {
+      const response = await fetch("http://127.0.0.1:8787/sessions", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+        redirect: "error", signal: AbortSignal.timeout(10_000),
+      });
+      if (!response.ok || response.redirected) throw Error("Session creation failed");
+      const result = object(await response.json());
+      keys(result, ["session"]);
+      if (typeof result.session !== "string" || !/^[0-9a-f]{64}$/.test(result.session)) throw Error("Invalid session");
+      return result.session;
+    })().catch(error => { session = undefined; throw error; });
+    return session;
+  }
+
   pi.on("before_provider_request", async (event, ctx) => {
     try {
+      // The local provider already scrubs; combining both paths would mask twice.
+      if (ctx.model?.baseUrl && /^https?:\/\/(?:127\.0\.0\.1|localhost):8787(?:\/|$)/i.test(ctx.model.baseUrl)) throw Error("Local provider cannot be combined with extension");
+      const id = await getSession();
+      if (closed) throw Error("Session closed");
       const scope = new AbortController();
       const signal = ctx.signal ? AbortSignal.any([ctx.signal, scope.signal]) : scope.signal;
-      queues.set(signal, { results: new Map() });
+      queues.set(signal, { session: id, issued: new Set(issued), results: new Map() });
       try {
-        return await sanitize(event.payload, signal);
+        const result = await sanitize(event.payload, signal);
+        if (closed) throw Error("Session closed");
+        for (const match of JSON.stringify(result).matchAll(ALIAS)) issued.add(match[0]);
+        return result;
       } finally {
         queues.delete(signal);
         scope.abort();
@@ -179,5 +216,38 @@ export default function neuralyzer(pi: ExtensionAPI) {
       try { ctx.abort(); } catch { /* Still replace the original payload. */ }
       return INVALID;
     }
+  });
+
+  pi.on("message_end", async (event, ctx) => {
+    if (closed || !session || event.message.role !== "assistant") return;
+    try {
+      const id = await session;
+      const message = event.message;
+      const content = await Promise.all(message.content.map(async block => {
+        if (block.type !== "text") return block;
+        const parts = block.text.split(ALIAS);
+        const aliases = [...block.text.matchAll(ALIAS)].map(match => match[0]);
+        let text = parts[0];
+        for (let i = 0; i < aliases.length; i++) {
+          text += (issued.has(aliases[i]) ? await postText("restore", aliases[i], id, ctx.signal) : aliases[i]) + parts[i + 1];
+        }
+        return { ...block, text };
+      }));
+      if (!closed) return { message: { ...message, content } };
+    } catch { /* Keep the finalized message masked on any failure. */ }
+  });
+
+  pi.on("session_shutdown", async () => {
+    closed = true;
+    const pending = session;
+    session = undefined;
+    if (!pending) return;
+    try {
+      const id = await pending;
+      await fetch("http://127.0.0.1:8787/sessions", {
+        method: "DELETE", headers: { "X-Neuralyzer-Session": id },
+        redirect: "error", signal: AbortSignal.timeout(10_000),
+      });
+    } catch { /* The server also expires idle sessions. */ }
   });
 }

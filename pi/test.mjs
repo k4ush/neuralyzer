@@ -2,28 +2,44 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import neuralyzer from './neuralyzer.ts';
 
+const ID = 'a'.repeat(64);
 function fixture(fetchImpl) {
-  let handler;
+  const handlers = {};
   const originalFetch = globalThis.fetch;
   globalThis.fetch = fetchImpl;
-  neuralyzer({ on(name, fn) { assert.equal(name, 'before_provider_request'); handler = fn; } });
+  neuralyzer({ on(name, fn) { handlers[name] = fn; } });
   let aborted = false;
+  const ctx = { signal: new AbortController().signal, abort() { aborted = true; } };
   return {
-    run: payload => handler({ payload }, { signal: new AbortController().signal, abort() { aborted = true; } }),
+    run: (payload, model) => handlers.before_provider_request({ payload }, { ...ctx, model }),
+    end: message => handlers.message_end({ message }, ctx),
+    shutdown: () => handlers.session_shutdown({}, ctx),
     aborted: () => aborted,
     restore() { globalThis.fetch = originalFetch; },
   };
 }
 
 function fakeFetch(url, options) {
-  assert.equal(url, 'http://127.0.0.1:8787/scrub');
-  assert.equal(options.method, 'POST');
   assert.equal(options.redirect, 'error');
-  assert.deepEqual(options.headers, { 'Content-Type': 'application/json' });
+  if (url.endsWith('/sessions')) {
+    if (options.method === 'DELETE') {
+      assert.deepEqual(options.headers, { 'X-Neuralyzer-Session': ID });
+      return Promise.resolve(new Response(null, { status: 204 }));
+    }
+    assert.equal(options.method, 'POST');
+    assert.equal(options.body, '{}');
+    assert.deepEqual(options.headers, { 'Content-Type': 'application/json' });
+    return Promise.resolve(Response.json({ session: ID }));
+  }
+  assert.ok(url === 'http://127.0.0.1:8787/scrub' || url === 'http://127.0.0.1:8787/restore');
+  assert.equal(options.method, 'POST');
+  assert.deepEqual(options.headers, { 'Content-Type': 'application/json', 'X-Neuralyzer-Session': ID });
   const body = JSON.parse(options.body);
   assert.deepEqual(Object.keys(body), ['text']);
   assert.equal(typeof body.text, 'string');
-  return Promise.resolve(new Response(JSON.stringify({ text: body.text.replaceAll('PRIVATE', '[redacted]') })));
+  if (url.endsWith('/scrub') && /\[[A-Z][A-Z_]*_[1-9][0-9]*\]/.test(body.text)) return Promise.resolve(new Response('', { status: 400 }));
+  const text = url.endsWith('/scrub') ? body.text.replaceAll('PRIVATE', '[PERSON_1]') : body.text.replaceAll('[PERSON_1]', 'PRIVATE').replaceAll('[PERSON_2]', 'OTHER');
+  return Promise.resolve(Response.json({ text }));
 }
 
 async function withFixture(fetcher, run) {
@@ -38,17 +54,17 @@ test('sanitizes a streamed Pi chat request, tool schemas, calls and results', as
     ], messages: [
       { role: 'system', content: 'PRIVATE system' },
       { role: 'user', content: [{ type: 'text', text: 'PRIVATE user' }] },
-      { role: 'assistant', content: null, tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'lookup', arguments: '{"query":"PRIVATE arg","nested":["PRIVATE value",2]}' } }] },
+      { role: 'assistant', content: null, tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'lookup', arguments: '{"query":"PRIVATE arg","nested":["PRIVATE value",true]}' } }] },
       { role: 'tool', tool_call_id: 'call_1', content: 'PRIVATE result' },
     ] };
     const result = await f.run(request);
-    assert.equal(result.messages[0].content, '[redacted] system');
-    assert.equal(result.messages[1].content[0].text, '[redacted] user');
+    assert.equal(result.messages[0].content, '[PERSON_1] system');
+    assert.equal(result.messages[1].content[0].text, '[PERSON_1] user');
     assert.equal(result.messages[2].content, null);
-    assert.deepEqual(JSON.parse(result.messages[2].tool_calls[0].function.arguments), { query: '[redacted] arg', nested: ['[redacted] value', 2] });
-    assert.equal(result.messages[3].content, '[redacted] result');
-    assert.deepEqual(result.tools[0].function.parameters, { type: 'object', properties: { query: { type: 'string', description: 'enter [redacted]' } }, required: ['query'], additionalProperties: false });
-    assert.equal(result.tools[0].function.description, 'find [redacted]');
+    assert.deepEqual(JSON.parse(result.messages[2].tool_calls[0].function.arguments), { query: '[PERSON_1] arg', nested: ['[PERSON_1] value', true] });
+    assert.equal(result.messages[3].content, '[PERSON_1] result');
+    assert.deepEqual(result.tools[0].function.parameters, { type: 'object', properties: { query: { type: 'string', description: 'enter [PERSON_1]' } }, required: ['query'], additionalProperties: false });
+    assert.equal(result.tools[0].function.description, 'find [PERSON_1]');
     assert.equal(request.messages[0].content, 'PRIVATE system');
     assert.equal(f.aborted(), false);
   });
@@ -57,9 +73,9 @@ test('sanitizes a streamed Pi chat request, tool schemas, calls and results', as
 test('sanitizes supported Anthropic and Responses text shapes', async () => {
   await withFixture(fakeFetch, async f => {
     assert.deepEqual(await f.run({ model: 'm', system: [{ type: 'text', text: 'PRIVATE' }], messages: [{ role: 'user', content: [{ type: 'tool_result', tool_use_id: 'id', content: 'PRIVATE', is_error: false }] }] }),
-      { model: 'm', system: [{ type: 'text', text: '[redacted]' }], messages: [{ role: 'user', content: [{ type: 'tool_result', tool_use_id: 'id', content: '[redacted]', is_error: false }] }] });
+      { model: 'm', system: [{ type: 'text', text: '[PERSON_1]' }], messages: [{ role: 'user', content: [{ type: 'tool_result', tool_use_id: 'id', content: '[PERSON_1]', is_error: false }] }] });
     assert.deepEqual(await f.run({ model: 'm', instructions: 'PRIVATE', input: [{ role: 'user', content: [{ type: 'input_text', text: 'PRIVATE' }] }, { type: 'function_call_output', call_id: 'id', output: 'PRIVATE' }] }),
-      { model: 'm', instructions: '[redacted]', input: [{ role: 'user', content: [{ type: 'input_text', text: '[redacted]' }] }, { type: 'function_call_output', call_id: 'id', output: '[redacted]' }] });
+      { model: 'm', instructions: '[PERSON_1]', input: [{ role: 'user', content: [{ type: 'input_text', text: '[PERSON_1]' }] }, { type: 'function_call_output', call_id: 'id', output: '[PERSON_1]' }] });
   });
 });
 
@@ -98,13 +114,139 @@ test('fails closed on network errors, HTTP errors, redirects and malformed respo
     () => Promise.resolve(new Response('{"text":"ok","extra":"x"}')),
     () => Promise.resolve(new Response(JSON.stringify({ text: 'x'.repeat(32001) }))),
   ];
-  for (const fetcher of cases) await withFixture(fetcher, async f => {
+  for (const fetcher of cases) for (const stage of ['session', 'scrub']) await withFixture((url, options) => {
+    if ((stage === 'session') === url.endsWith('/sessions')) return fetcher(url, options);
+    return fakeFetch(url, options);
+  }, async f => {
     assert.deepEqual(await f.run({ model: 'm', messages: [{ role: 'user', content: 'x' }] }), {}); assert.equal(f.aborted(), true);
   });
 });
 
 test('returns a harmless replacement even if abort throws', async () => {
-  let handler;
-  neuralyzer({ on(_name, fn) { handler = fn; } });
-  assert.deepEqual(await handler({ payload: { private: 'synthetic' } }, { abort() { throw Error('abort failed'); } }), {});
+  const handlers = {};
+  neuralyzer({ on(name, fn) { handlers[name] = fn; } });
+  assert.deepEqual(await handlers.before_provider_request({ payload: {} }, { model: { baseUrl: 'http://127.0.0.1:8787/v1' }, abort() { throw Error('abort failed'); } }), {});
+});
+
+test('session is lazy, stable, private and deleted on shutdown; restores only assistant text', async () => {
+  const calls = [];
+  await withFixture((url, options) => { calls.push([url, options]); return fakeFetch(url, options); }, async f => {
+    assert.equal(calls.length, 0);
+    const payload = { model: 'm', messages: [{ role: 'user', content: 'PRIVATE' }] };
+    const masked = await f.run(payload);
+    assert.equal(masked.messages[0].content, '[PERSON_1]');
+    const message = { role: 'assistant', content: [{ type: 'text', text: '[PERSON_1]' }, { type: 'toolCall', id: 'id', name: 'read', arguments: { path: '[PERSON_1]' } }] };
+    const restored = await f.end(message);
+    assert.equal(restored.message.content[0].text, 'PRIVATE');
+    assert.equal(restored.message.content[1].arguments.path, '[PERSON_1]');
+    assert.equal(await f.end({ role: 'user', content: '[PERSON_1]' }), undefined);
+    const again = await f.run({ model: 'm', messages: [{ role: 'assistant', content: restored.message.content[0].text }] });
+    assert.equal(again.messages[0].content, '[PERSON_1]');
+    assert.equal(JSON.stringify(again).includes(ID), false);
+    await f.shutdown(); await f.shutdown();
+    assert.equal(calls.filter(([url, opts]) => url.endsWith('/sessions') && opts.method === 'POST').length, 1);
+    assert.equal(calls.filter(([url, opts]) => url.endsWith('/sessions') && opts.method === 'DELETE').length, 1);
+    assert.deepEqual(await f.run(payload), {});
+  });
+});
+
+test('restore failures leave finalized message masked', async () => {
+  for (const response of [new Response('', { status: 404 }), new Response('{"text":1}'), new Response('{"text":"x","extra":1}')]) {
+    await withFixture((url, options) => url.endsWith('/restore') ? Promise.resolve(response) : fakeFetch(url, options), async f => {
+      await f.run({ model: 'm', messages: [{ role: 'user', content: 'PRIVATE' }] });
+      assert.equal(await f.end({ role: 'assistant', content: [{ type: 'text', text: '[PERSON_1]' }] }), undefined);
+    });
+  }
+});
+
+test('local provider aborts without double scrubbing', async () => {
+  await withFixture(() => { throw Error('unexpected network'); }, async f => {
+    assert.deepEqual(await f.run({ model: 'neuralyzer', messages: [] }, { baseUrl: 'http://127.0.0.1:8787/v1' }), {});
+    assert.equal(f.aborted(), true);
+  });
+});
+
+test('expired session is not replaced and tool paths are scrubbed', async () => {
+  let expired = false;
+  let creates = 0;
+  await withFixture((url, options) => {
+    if (url.endsWith('/sessions') && options.method === 'POST') creates++;
+    if (expired && url.endsWith('/scrub')) return Promise.resolve(new Response('', { status: 404 }));
+    return fakeFetch(url, options);
+  }, async f => {
+    const payload = { model: 'm', messages: [{ role: 'assistant', content: null, tool_calls: [{ id: 'id', type: 'function', function: { name: 'read', arguments: '{"path":"/tmp/PRIVATE.txt"}' } }] }] };
+    const result = await f.run(payload);
+    assert.equal(JSON.parse(result.messages[0].tool_calls[0].function.arguments).path, '/tmp/[PERSON_1].txt');
+    expired = true;
+    assert.deepEqual(await f.run(payload), {});
+    assert.equal(f.aborted(), true);
+    assert.equal(creates, 1);
+  });
+});
+
+test('rejects malformed session handle and extra session fields', async () => {
+  for (const body of [{ session: 'bad' }, { session: ID, extra: true }]) {
+    await withFixture(() => Promise.resolve(Response.json(body)), async f => {
+      assert.deepEqual(await f.run({ model: 'm', messages: [] }), {});
+      assert.equal(f.aborted(), true);
+    });
+  }
+});
+
+test('replays issued aliases while scrubbing adjacent text and rejects unknown aliases', async () => {
+  await withFixture(fakeFetch, async f => {
+    await f.run({ model: 'm', messages: [{ role: 'user', content: 'PRIVATE' }] });
+    const replay = await f.run({ model: 'm', messages: [
+      { role: 'assistant', content: '[PERSON_1] PRIVATE', tool_calls: [{ id: 'id', type: 'function', function: { name: 'read', arguments: '{"path":"[PERSON_1] PRIVATE"}' } }] },
+      { role: 'tool', tool_call_id: 'id', content: '[PERSON_1] PRIVATE' },
+    ] });
+    assert.equal(replay.messages[0].content, '[PERSON_1] [PERSON_1]');
+    assert.equal(JSON.parse(replay.messages[0].tool_calls[0].function.arguments).path, '[PERSON_1] [PERSON_1]');
+    assert.equal(replay.messages[1].content, '[PERSON_1] [PERSON_1]');
+    assert.deepEqual(await f.run({ model: 'm', messages: [{ role: 'user', content: '[PERSON_2]' }] }), {});
+  });
+});
+
+test('does not restore aliases absent from successful outgoing requests', async () => {
+  await withFixture(fakeFetch, async f => {
+    await f.run({ model: 'm', messages: [{ role: 'user', content: 'PRIVATE' }] });
+    const result = await f.end({ role: 'assistant', content: [{ type: 'text', text: '[PERSON_1] [PERSON_2]' }] });
+    assert.equal(result.message.content[0].text, 'PRIVATE [PERSON_2]');
+  });
+});
+
+test('rejects numeric arguments and schema values other than protocol constraints', async () => {
+  const call = value => ({ model: 'm', messages: [{ role: 'assistant', content: null, tool_calls: [{ id: 'id', type: 'function', function: { name: 'f', arguments: JSON.stringify({ pin: value }) } }] }] });
+  const schema = parameters => ({ model: 'm', messages: [], tools: [{ type: 'function', function: { name: 'f', parameters } }] });
+  for (const payload of [call(123), call(0), call([1]), schema({ default: 123 }), schema({ enum: [123] }), schema({ examples: [123] }), schema({ properties: { minimum: 123 } })]) {
+    await withFixture(fakeFetch, async f => assert.deepEqual(await f.run(payload), {}));
+  }
+  await withFixture(fakeFetch, async f => assert.deepEqual(await f.run(schema({ type: 'string', minLength: 1 })), {}));
+});
+
+test('retries failed session creation', async () => {
+  let creates = 0;
+  await withFixture((url, options) => {
+    if (url.endsWith('/sessions') && options.method === 'POST' && ++creates === 1) return Promise.resolve(new Response('', { status: 500 }));
+    return fakeFetch(url, options);
+  }, async f => {
+    const payload = { model: 'm', messages: [{ role: 'user', content: 'PRIVATE' }] };
+    assert.deepEqual(await f.run(payload), {});
+    assert.equal((await f.run(payload)).messages[0].content, '[PERSON_1]');
+    assert.equal(creates, 2);
+  });
+});
+
+test('aliases generated during a failed request are not issued', async () => {
+  await withFixture((url, options) => {
+    if (url.endsWith('/scrub') && JSON.parse(options.body).text === 'OTHER') return Promise.resolve(Response.json({ text: '[PERSON_2]' }));
+    return fakeFetch(url, options);
+  }, async f => {
+    const failed = { model: 'm', messages: [{ role: 'user', content: 'OTHER' }], tools: [{ type: 'function', function: { name: 'f', parameters: { default: 123 } } }] };
+    assert.deepEqual(await f.run(failed), {});
+    await f.run({ model: 'm', messages: [{ role: 'user', content: 'PRIVATE' }] });
+    const result = await f.end({ role: 'assistant', content: [{ type: 'text', text: '[PERSON_2]' }] });
+    assert.equal(result.message.content[0].text, '[PERSON_2]');
+    assert.deepEqual(await f.run({ model: 'm', messages: [{ role: 'user', content: '[PERSON_2]' }] }), {});
+  });
 });
