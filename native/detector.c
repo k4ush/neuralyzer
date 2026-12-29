@@ -4,6 +4,9 @@
 #include <stdio.h>
 #include <limits.h>
 #include "pf.h"
+#include "http_server.h"
+
+int detector_server_mode(void) { return getenv("NEURALYZER_SERVE") != NULL; }
 
 static pf_ctx *model;
 
@@ -22,6 +25,8 @@ int detector_start(void) {
     }
     return 0;
 }
+
+int detector_serve(void) { return neuralyzer_http_serve(model); }
 
 int detector_process(const uint8_t *text, size_t len) {
     pf_entity *entities = NULL;

@@ -1,0 +1,72 @@
+#include "privacy.h"
+
+#include <cassert>
+#include <iostream>
+#include <regex>
+#include <stdexcept>
+#include <vector>
+
+static std::vector<Span> detected;
+std::vector<Span> detect(pf_ctx *, const std::string &) { return detected; }
+
+template <typename E, typename F> void rejects(F fn) {
+    bool caught = false;
+    try { fn(); } catch (const E &) { caught = true; }
+    assert(caught);
+}
+
+int main() {
+    std::string id = create_session();
+    std::string other = create_session();
+    assert(std::regex_match(id, std::regex("[0-9a-f]{64}")) && id != other);
+    detected = {{6, 11, "person"}, {0, 5, "PERSON"}, {12, 25, "email"}};
+    assert(scrub_text(nullptr, "Alice Alice a@example.com", id) ==
+           "[PERSON_1] [PERSON_1] [EMAIL_1]");
+    assert(restore_text("[PERSON_1] [EMAIL_1] [PERSON_9]", id) ==
+           "Alice a@example.com [PERSON_9]");
+    assert(restore_text("[PERSON_1]", other) == "[PERSON_1]");
+    detected = {{0, 3, "account"}};
+    assert(scrub_text(nullptr, "123", id) == "[ACCOUNT_1]");
+    assert(scrub_text(nullptr, "123", std::nullopt) == "[ACCOUNT_1]");
+    detected.clear();
+    assert(scrub_text(nullptr, "Send to 123", id) == "Send to [ACCOUNT_1]");
+    assert(scrub_text(nullptr, "Send to 123", other) == "Send to 123");
+    detected = {{1, 4, "person"}, {3, 6, "email"}, {1, 3, "other"}};
+    assert(scrub_text(nullptr, "abcdefg", id) == "a[PERSON_2]g");
+    assert(restore_text("a[PERSON_2]g", id) == "abcdefg");
+    detected = {{1, 3, "person"}};
+    assert(scrub_text(nullptr, "xéy", id) == "x[PERSON_3]y");
+    detected = {{2, 3, "person"}};
+    rejects<std::runtime_error>([&] { scrub_text(nullptr, "xéy", id); });
+    detected = {{0, 99, "person"}};
+    rejects<std::runtime_error>([&] { scrub_text(nullptr, "x", id); });
+    detected = {{0, 3, "person"}};
+    rejects<std::invalid_argument>([&] { scrub_text(nullptr, "Bob [PERSON_4]", id); });
+    assert(scrub_text(nullptr, "Bob", id) == "[PERSON_4]");
+    assert(restore_text("[PERSON_4] [PERSON_99]", id) == "Bob [PERSON_99]");
+    std::string many;
+    detected.clear();
+    for (int i = 0; i < 4097; ++i) {
+        size_t start = many.size();
+        many += std::to_string(i);
+        detected.push_back({start, many.size(), "account"});
+        many += ' ';
+    }
+    rejects<LimitExceeded>([&] { scrub_text(nullptr, many, other); });
+    assert(restore_text("[ACCOUNT_1]", other) == "[ACCOUNT_1]");
+    drop_session(id);
+    rejects<SessionMissing>([&] { restore_text("x", id); });
+    rejects<SessionMissing>([&] { scrub_text(nullptr, "x", id); });
+    rejects<SessionMissing>([&] { drop_session(id); });
+    drop_session(other);
+    auto idle = create_session();
+    expire_sessions(std::chrono::steady_clock::now() + std::chrono::minutes(29));
+    assert(restore_text("ok", idle) == "ok");
+    expire_sessions(std::chrono::steady_clock::now() + std::chrono::minutes(30));
+    rejects<SessionMissing>([&] { restore_text("expired", idle); });
+    std::vector<std::string> ids;
+    for (int i = 0; i < 128; ++i) ids.push_back(create_session());
+    rejects<LimitExceeded>([] { create_session(); });
+    for (const auto &s : ids) drop_session(s);
+    std::cout << "session tests passed\n";
+}

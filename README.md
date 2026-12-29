@@ -1,40 +1,102 @@
 # Neuralyzer
 
-Redact personal identifiers on an Apple Silicon Mac. Neuralyzer runs OpenMed Nemotron 8-bit through MLX and adds pattern checks for common identifiers. It returns masked text, never forwards it to an AI provider, and needs no account or API key.
+Replace personal details with placeholders on an Apple Silicon Mac. Send `Email jane@example.org` and get `Email [EMAIL_1]`. With a session, you can swap the placeholders back locally. This is **pseudonymization**, not a guarantee of anonymity.
 
-## Run locally
+Neuralyzer never calls another AI provider. No login, API key, Python or Ollama is required to run the server.
 
-Install [uv](https://docs.astral.sh/uv/) and `make`. From the repository root:
+## Install and start
+
+Use an Apple Silicon Mac with macOS 15+, Apple Command Line Tools and Blood 0.0.25 on your PATH. From the checkout:
 
 ```fish
 make install
 make start
 ```
 
-Install downloads Python 3.13 if needed, a locked environment, the [model](https://huggingface.co/OpenMed/privacy-filter-nemotron-mlx-8bit) (1.49 GB of weights) and tokenizer. Start uses the local files, binds to `127.0.0.1:8787` and runs in the foreground. Stop with Ctrl-C. Check readiness with `curl http://127.0.0.1:8787/health`.
+Install downloads and checks the model (about 1.64 GB), build tools and dependencies under `.local/`. Start runs offline at `http://127.0.0.1:8787`. Use Ctrl-C to stop. In another terminal:
 
 ```fish
 curl -s http://127.0.0.1:8787/scrub --json '{"text":"Email jane@example.org"}'
 ```
 
 ```json
-{"text":"Email [REDACTED]"}
+{"text":"Email [EMAIL_1]"}
 ```
 
-Send one JSON text field, up to 32,000 characters and 400,000 bytes per request. Browser origins and attachments are rejected. On any error, stop rather than sending the original. No restoration map is kept.
+## Choose how to use it
 
-## Optional Pi adapter (experimental)
+| Client | What gets sent | What you get |
+| --- | --- | --- |
+| curl or a local app | One text field to `/scrub` | Text with typed placeholders |
+| Pi or another OpenAI Chat Completions client | A request to the local model `neuralyzer` | Only the last user message, scrubbed. No answers or tool execution. |
+| Pi with the optional extension | Supported outgoing text goes through Neuralyzer before Pi calls your usual model | An AI answer with placeholders restored locally after streaming finishes |
+
+### Use the local model in Pi
+
+Merge the provider below into `~/.pi/agent/models.json`. The literal `local` satisfies the client; it isn't a credential. Never put a real key here.
+
+```json
+{
+  "providers": {
+    "neuralyzer": {
+      "baseUrl": "http://127.0.0.1:8787/v1",
+      "api": "openai-completions",
+      "apiKey": "local",
+      "models": [{ "id": "neuralyzer" }]
+    }
+  }
+}
+```
+
+```fish
+pi --model neuralyzer/neuralyzer --no-tools --no-session -p 'Email jane@example.org'
+```
+
+Review the output. To use a stronger model, copy **only the scrubbed text into a fresh session**. Switching models in the same chat can send the original history. Other Pi extensions can also make independent requests.
+
+### Use the optional Pi extension instead
+
+Start Neuralyzer, then launch Pi with your usual model from this checkout:
 
 ```fish
 pi -e ./pi/neuralyzer.ts
 ```
 
-Pi keeps your existing provider and credentials. The adapter sends strings to the local scrubber before supported chat requests. It handles a subset of Chat Completions (including function tools), Responses and Messages. Unsupported payloads, unsafe identifiers and service failures trigger an abort and an empty replacement. Provider-specific options, subscription transports and long contexts can prevent a request from working. Try synthetic data first.
+Pi still handles your provider login. The extension creates one local mapping per Pi session, scrubs supported requests, and restores finalized assistant text. Placeholders can appear during streaming. It never restores commands or tool arguments. Don't combine the extension with the local Neuralyzer model.
 
-This hook does not secure Pi. Separate classifiers, naming, compaction, child processes, other extensions and tools can bypass it. Pi can still save original data in local history. Provider accounts and network metadata remain linkable.
+- Tested locally with Chat Completions. The extension also recognizes some Responses and Messages payloads. Subscription transports and other providers are unverified.
+- It processes supported system and chat text, text tool results, function descriptions and JSON string arguments. It doesn't grant or restrict tool permissions. Numeric tool arguments or schema values, Anthropic tool declarations, unsafe identifiers, unsupported options, images and opaque blocks can stop a turn.
+- On a scrub failure it requests an abort and replaces the payload with an empty object. On a restore failure it leaves placeholders visible. Start a new Pi session after expiry.
+- This hook isn't a security boundary. Naming, compaction, classifiers, subagents, shell commands and other extensions may bypass it. Pi history can contain original and restored text. Providers can still link requests to your account.
 
-## Limits and tests
+## Local API
 
-Any local process can contact the service. Use it only on a trusted machine. No access logs are enabled. Detection can miss names or combinations of facts and can mask useful text or code. Do not rely on it for anonymity or send sensitive records without reviewing the output.
+| Request | Result |
+| --- | --- |
+| `GET /health` | Model readiness |
+| `GET /v1/models` | Local model list |
+| `POST /v1/chat/completions` | Scrub the last user message. Accepts text or text parts. Supports JSON and SSE. Ignores prior history, tool declarations and sampling settings. |
+| `POST /sessions` with `{}` | A random session handle in the `session` field |
+| `POST /scrub` with `{"text":"…"}` | Masked text. Without a session the mapping is discarded after this request. |
+| `POST /restore` with `{"text":"…"}` | Original values for known placeholders in this session |
+| `DELETE /sessions` | Forget this session |
 
-Run `make test` for synthetic Python and Node tests (Node 22.18+ with TypeScript support). With `make start` running, use `node pi/smoke.mjs` to exercise the Pi handler against the real local model without contacting a provider.
+Send the handle in `X-Neuralyzer-Session` for reversible scrubbing or completions, and for restore and delete. Treat the handle like a secret. Don't send it to a cloud model. Maps live in process memory and expire after 30 idle minutes, on deletion or on restart. The same placeholder can mean different things in different sessions.
+
+Use JSON, up to 32,000 characters of input text and 400,000 bytes per request. Literal placeholders such as `[PERSON_1]` in scrub input are ambiguous and rejected. Unknown handles fail rather than starting a new session. Don't fall back to sending raw text on errors.
+
+## Three components
+
+| Component | Implementation | Job |
+| --- | --- | --- |
+| Model | [OpenMed Nemotron Q8 GGUF](https://huggingface.co/LocalAI-io/privacy-filter-nemotron-GGUF) | Detect spans across 55 categories of personal information. It doesn't generate prose. |
+| Inference engine | [privacy-filter.cpp](https://github.com/localai-org/privacy-filter.cpp) and GGML | Run the model on CPU by default, or use Apple's Metal GPU via `env PF_DEVICE=gpu make start`. |
+| Application | Blood entry point with native C/C++ modules | Serve the loopback API, apply pattern checks and manage reversible mappings. |
+
+The Python reference uses MLX. This native build uses **GGML with Metal**, not MLX. On one M4 mini, short inputs favored CPU (6.1 ms versus 8.2 ms); a 1,079-character sample favored Metal (16.6 ms versus 81.6 ms). These are model-only medians on synthetic text, not end-to-end guarantees. Metal used more memory.
+
+Patterns supplement the model for common email addresses, US phone and Social Security numbers, labeled bank numbers, payment cards and credentials. Detection can still miss names and indirect identifiers or redact harmless text. Any local process can connect. Review sensitive outputs before sharing.
+
+## Tests
+
+With Node 22.18+ and the installed dependencies, run `make test`. With the server running, use `make smoke` for the HTTP and Pi adapter checks. Tests use invented data. See [native experiments](native/README.md) for the raw line filter and benchmark.

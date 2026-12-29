@@ -2,7 +2,7 @@ Package {
     name: "native"
     entry: "native.main"
     ffi: Ffi {
-        symbols: ["detector_start", "detector_process", "detector_stop"]
+        symbols: ["detector_start", "detector_process", "detector_stop", "detector_server_mode", "detector_serve"]
         macos: Link {
             libs: ["detector"]
             lib_dirs: ["."]

@@ -1,16 +1,15 @@
-.PHONY: install start test
-export TIKTOKEN_CACHE_DIR := $(CURDIR)/.local/tokenizer
-export HF_HUB_DISABLE_TELEMETRY := 1
-export HF_HUB_DISABLE_IMPLICIT_TOKEN := 1
-export HF_HOME := $(CURDIR)/.local/huggingface
+.PHONY: install start test smoke
 
 install:
-	uv sync --locked --python 3.13
-	.venv/bin/python -m neuralyzer.install
+	$(MAKE) -C native build
 
 start:
-	HF_HUB_OFFLINE=1 .venv/bin/python -m neuralyzer.server
+	@NEURALYZER_SERVE=1 .local/detect .local/privacy-filter-nemotron-q8.gguf
 
 test:
-	.venv/bin/python -m unittest discover -s tests
+	$(MAKE) -C native test
 	node --test pi/test.mjs
+
+smoke:
+	node --test tests/provider.mjs
+	node pi/smoke.mjs
