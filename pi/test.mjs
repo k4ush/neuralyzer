@@ -8,7 +8,13 @@ function fixture(fetchImpl) {
   const handlers = {};
   const originalFetch = globalThis.fetch;
   globalThis.fetch = fetchImpl;
-  neuralyzer({ registerFlag() {}, registerCommand() {}, on(name, fn) { handlers[name] = fn; } });
+  const entries = [], renderers = {};
+  let failEntry = false;
+  neuralyzer({
+    registerFlag() {}, registerCommand() {}, on(name, fn) { handlers[name] = fn; },
+    registerEntryRenderer(type, render) { renderers[type] = render; },
+    appendEntry(type, data) { if (failEntry) throw Error('stale session'); entries.push({ type, data }); },
+  });
   let aborted = false;
   const notices = [];
   const ctx = {
@@ -16,7 +22,8 @@ function fixture(fetchImpl) {
     ui: { notify(message) { notices.push(message); } },
   };
   return {
-    notices,
+    notices, entries, renderers,
+    failEntries() { failEntry = true; },
     run: (payload, model) => handlers.before_provider_request({ payload }, { ...ctx, model }),
     end: message => handlers.message_end({ message }, ctx),
     shutdown: () => handlers.session_shutdown({}, ctx),
@@ -255,5 +262,36 @@ test('aliases generated during a failed request are not issued', async () => {
     const result = await f.end({ role: 'assistant', content: [{ type: 'text', text: '[PERSON_2]' }] });
     assert.equal(result.message.content[0].text, '[PERSON_2]');
     assert.deepEqual(await f.run({ model: 'm', messages: [{ role: 'user', content: '[PERSON_2]' }] }), {});
+  });
+});
+
+test('marks each masked prompt once with a quiet shield and no text', async () => {
+  await withFixture(fakeFetch, async f => {
+    const prompt = { role: 'user', content: 'Email PRIVATE' };
+    await f.run({ model: 'm', messages: [prompt] });
+    assert.deepEqual(f.entries, [{ type: 'neuralyzer-masked', data: undefined }]);
+    // Tool loop: the same prompt is resent with a tool result.
+    await f.run({ model: 'm', messages: [prompt, { role: 'tool', tool_call_id: 'id', content: 'PRIVATE' }] });
+    // A later prompt with nothing to mask.
+    await f.run({ model: 'm', messages: [prompt, { role: 'user', content: 'thanks' }] });
+    assert.equal(f.entries.length, 1);
+    // The same words typed again as a new prompt get their own shield.
+    await f.run({ model: 'm', messages: [prompt, { role: 'user', content: 'thanks' }, { role: 'user', content: [{ type: 'input_text', text: 'Email PRIVATE' }] }] });
+    assert.equal(f.entries.length, 2);
+    const theme = { fg: (color, text) => '<' + color + '>' + text + '</' + color + '>' };
+    assert.deepEqual(f.renderers['neuralyzer-masked']({}, {}, theme).render(80), [' <dim>🛡️</dim>']);
+  });
+});
+
+test('a tool-result-only turn and a failing entry never change the scrubbed request', async () => {
+  await withFixture(fakeFetch, async f => {
+    f.failEntries();
+    const result = await f.run({ model: 'm', messages: [{ role: 'user', content: 'Email PRIVATE' }] });
+    assert.equal(result.messages[0].content, 'Email [PERSON_1]');
+    assert.equal(f.aborted(), false);
+  });
+  await withFixture(fakeFetch, async f => {
+    await f.run({ model: 'm', messages: [{ role: 'user', content: [{ type: 'tool_result', tool_use_id: 'id', content: 'PRIVATE' }] }] });
+    assert.deepEqual(f.entries, []);
   });
 });

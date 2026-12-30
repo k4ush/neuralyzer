@@ -153,12 +153,15 @@ async function message(value: unknown, signal?: AbortSignal): Promise<ObjectValu
 async function sanitize(payload: unknown, signal?: AbortSignal): Promise<ObjectValue> {
   const request = object(payload);
   keys(request, ["model", "messages", "input", "system", "instructions", "max_tokens", "max_completion_tokens", "temperature", "top_p", "stream", "store", "stream_options", "tools", "tool_choice", "prompt_cache_key", "prompt_cache_retention", "reasoning_effort"]);
-  await identifier(request.model, signal);
+  // Pi and the provider config set these, not the conversation. A lone model ID
+  // or session UUID gives the detector no context, so it can misfire on them.
+  for (const key of ["model", "prompt_cache_key", "prompt_cache_retention", "reasoning_effort"]) {
+    if (request[key] !== undefined && (typeof request[key] !== "string" || (request[key] as string).length > 200)) throw Error("Unsupported option");
+  }
   for (const key of ["max_tokens", "max_completion_tokens", "temperature", "top_p"]) {
     if (request[key] !== undefined && (typeof request[key] !== "number" || !Number.isFinite(request[key]))) throw Error("Unsupported option");
   }
   for (const key of ["stream", "store"]) if (request[key] !== undefined && typeof request[key] !== "boolean") throw Error("Unsupported option");
-  for (const key of ["prompt_cache_key", "prompt_cache_retention", "reasoning_effort"]) if (request[key] !== undefined) await identifier(request[key], signal);
   if (request.stream_options !== undefined) {
     const options = object(request.stream_options);
     keys(options, ["include_usage"]);
@@ -176,6 +179,26 @@ async function sanitize(payload: unknown, signal?: AbortSignal): Promise<ObjectV
   if (request.system !== undefined) result.system = await content(request.system, signal);
   if (request.instructions !== undefined) result.instructions = await scrub(request.instructions, signal);
   return result;
+}
+
+// The text of the newest user prompt, or undefined for tool-result-only turns.
+function lastPrompt(payload: ObjectValue): { key: string; text: string } | undefined {
+  const items = Array.isArray(payload.messages) ? payload.messages : Array.isArray(payload.input) ? payload.input : [];
+  let users = 0;
+  for (const item of items) if (item && typeof item === "object" && (item as ObjectValue).role === "user") users++;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i] as ObjectValue | undefined;
+    if (!item || typeof item !== "object" || item.role !== "user") continue;
+    const content = item.content;
+    let text: string | undefined;
+    if (typeof content === "string") text = content;
+    else if (Array.isArray(content)) {
+      const parts = content.filter(block => block && typeof block === "object" &&
+        ((block as ObjectValue).type === "text" || (block as ObjectValue).type === "input_text"));
+      if (parts.length) text = parts.map(block => String((block as ObjectValue).text)).join("\n");
+    }
+    return text === undefined ? undefined : { key: `${users}:${text}`, text };
+  }
 }
 
 type Shortcut = Parameters<ExtensionAPI["registerShortcut"]>[0];
@@ -425,6 +448,13 @@ export const createNeuralyzer = (hostVersion: () => Promise<string | undefined>)
   const controls = configureNeuralyzer(pi, hostVersion);
   let session: Promise<string> | undefined;
   const issued = new Set<string>();
+  // A quiet 🛡️ under each prompt that went out masked. The entry holds no text.
+  const MASKED = "neuralyzer-masked";
+  let markedPrompt: string | undefined;
+  pi.registerEntryRenderer?.(MASKED, (_entry, _options, theme) => ({
+    render: () => [" " + theme.fg("dim", "🛡️")],
+    invalidate() {},
+  }));
 
   function getSession(): Promise<string> {
     if (controls.closed()) throw Error("Session closed");
@@ -447,6 +477,13 @@ export const createNeuralyzer = (hostVersion: () => Promise<string | undefined>)
         const result = await sanitize(event.payload, signal);
         if (controls.closed()) throw Error("Session closed");
         for (const match of JSON.stringify(result).matchAll(ALIAS)) issued.add(match[0]);
+        try {
+          const before = lastPrompt(object(event.payload)), after = lastPrompt(result);
+          if (before && after && before.key !== markedPrompt && before.text !== after.text) {
+            markedPrompt = before.key;
+            pi.appendEntry(MASKED);
+          }
+        } catch { /* Display only; never affects the scrubbed request. */ }
         controls.status(ctx, "On");
         return result;
       } finally {
