@@ -191,14 +191,18 @@ function configureNeuralyzer(pi: ExtensionAPI) {
   let locked = false;
   let choosing = false;
   let closed = false;
-  let state = "Checking";
+  const icons = { Checking: "…", On: "🔒", Off: "🚨", Unavailable: "⚠️", Blocked: "⛔" };
+  let state: keyof typeof icons = "Checking";
 
-  function status(ctx: ExtensionContext, next: string) {
+  function status(ctx: ExtensionContext, next: typeof state) {
     state = next;
     // A stale UI must never cause a request hook to throw and send the original.
     try {
       if (closed || ctx.mode !== "tui") return;
-      ctx.ui.setStatus("neuralyzer", `Neuralyzer: ${state}${locked ? " · Locked" : ""}`);
+      const label = `${icons[state]} Neuralyzer: ${state === "Off" ? "OFF" : state}${locked ? " · Locked" : ""}`;
+      const { theme } = ctx.ui;
+      // Pi's minimal footer places priority statuses on the main line, even with stats hidden.
+      ctx.ui.setStatus("priority:neuralyzer", state === "Off" ? theme.bold(theme.fg("error", label)) : label);
     } catch { /* Session was replaced. */ }
   }
 
@@ -345,8 +349,11 @@ export default function neuralyzer(pi: ExtensionAPI) {
     } catch { /* Keep the finalized message masked on any failure. */ }
   });
 
-  pi.on("session_shutdown", async () => {
+  pi.on("session_shutdown", async (_event, ctx) => {
     controls.close();
+    try {
+      if (ctx.mode === "tui") ctx.ui.setStatus("priority:neuralyzer", undefined);
+    } catch { /* Session UI already disposed. */ }
     const pending = session;
     session = undefined;
     if (!pending) return;

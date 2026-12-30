@@ -40,6 +40,7 @@ function fixture(t, { locked = false, shortcut, ready = true } = {}) {
     signal: new AbortController().signal,
     abort() { aborted = true; },
     ui: {
+      theme: { bold: text => `<bold>${text}</bold>`, fg: (color, text) => `<${color}>${text}</${color}>` },
       setStatus(key, text) { statuses.push({ key, text }); },
       async select() { selects++; return selection; },
       async confirm() { confirms++; return confirmation; },
@@ -50,6 +51,7 @@ function fixture(t, { locked = false, shortcut, ready = true } = {}) {
   return {
     flags, commands, shortcuts, statuses, calls, ctx,
     start: () => handlers.session_start({}, ctx),
+    stop: () => handlers.session_shutdown({}, ctx),
     command: () => commands.neuralyzer.handler('', ctx),
     request: () => handlers.before_provider_request({ payload: { model: 'm', messages: [{ role: 'user', content: 'synthetic' }] } }, ctx),
     choose(value) { selection = value; },
@@ -63,7 +65,7 @@ function fixture(t, { locked = false, shortcut, ready = true } = {}) {
 
 function status(f, state) {
   const last = f.statuses.at(-1);
-  assert.equal(last?.key, 'neuralyzer');
+  assert.equal(last?.key, 'priority:neuralyzer');
   assert.match(last.text, /neuralyzer/i);
   assert.match(last.text, new RegExp(state, 'i'));
 }
@@ -80,6 +82,17 @@ test('starts on, checks health with GET, and has no default shortcut', async t =
   f.failFetch();
   assert.deepEqual(await f.request(), {});
   assert.equal(f.aborted, true);
+});
+
+test('footer distinguishes active, blocked and unloaded states', async t => {
+  const f = fixture(t);
+  await f.start();
+  assert.equal(f.statuses.at(-1).text, '🔒 Neuralyzer: On');
+  f.failFetch();
+  await f.request();
+  assert.equal(f.statuses.at(-1).text, '⛔ Neuralyzer: Blocked');
+  await f.stop();
+  assert.equal(f.statuses.at(-1).text, undefined);
 });
 
 test('reports unavailable when health is not ready or fails', async t => {
@@ -107,6 +120,7 @@ test('turning off requires confirmation, bypasses requests, and can be turned on
   await f.command();
   assert.equal(f.confirms, 2);
   status(f, 'off');
+  assert.equal(f.statuses.at(-1).text, '<bold><error>🚨 Neuralyzer: OFF</error></bold>');
   f.failFetch();
   const callsBefore = f.calls.length;
   assert.equal(await f.request(), undefined);
