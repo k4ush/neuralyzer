@@ -73,11 +73,11 @@ pi --neuralyzer
 
 This locks scrubbing on for the run. To turn it off, quit and start Pi without the flag. The flag requires the extension, not a provider key. It does **not** isolate Pi or restrict other extensions.
 
-The shield appears on the first line of Pi's minimal footer when scrubbing is on. It reports the extension's status, not every network connection. **Unavailable** means the local service didn't pass its readiness check. **Blocked** means the extension stopped a request. It never turns itself off on failure.
+The first line of Pi's minimal footer shows 🛡️ when scrubbing is on and 🔒 when locked on. It reports the extension's status, not every network connection. **Unavailable** means the local service didn't pass its readiness check. **Blocked** means the extension stopped a request. It never turns itself off on failure.
 
 | `NEURALYZER_STATUS` | Footer visibility |
 | --- | --- |
-| `active` (default) | Show 🛡️ when on and all warnings. Hide the off state. |
+| `active` (default) | Show 🛡️ or 🔒 and all warnings. Hide the off state. |
 | `all` | Also show 🔓 when off. |
 | `none` | Hide all Neuralyzer footer statuses, including warnings. |
 

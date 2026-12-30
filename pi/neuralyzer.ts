@@ -208,8 +208,9 @@ function configureNeuralyzer(pi: ExtensionAPI) {
     try {
       if (closed || ctx.mode !== "tui") return;
       const hidden = visibility === "none" || (state === "Off" && visibility !== "all");
+      const icon = locked && state === "On" ? "🔒" : icons[state];
       const label = state === "Off" ? icons.Off :
-        `${icons[state]} Neuralyzer: ${state}${locked ? " · Locked" : ""}`;
+        `${icon} Neuralyzer: ${state}${locked ? " · Locked" : ""}`;
       // The minimal footer puts priority statuses on its first line.
       ctx.ui.setStatus("priority:neuralyzer", hidden ? undefined : label);
     } catch { /* Session was replaced. */ }

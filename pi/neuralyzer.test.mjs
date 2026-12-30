@@ -204,13 +204,14 @@ test('canceling the selection leaves Neuralyzer on', async t => {
 test('--neuralyzer locks protection on even if disabling is confirmed', async t => {
   const f = fixture(t, { locked: true });
   await f.start();
-  status(f, 'locked');
+  assert.equal(f.statuses.at(-1).text, '🔒 Neuralyzer: On · Locked');
   f.choose('Off');
   f.confirm(true);
   await f.command();
   status(f, 'locked');
   f.failFetch();
   assert.deepEqual(await f.request(), {});
+  assert.equal(f.statuses.at(-1).text, '⛔ Neuralyzer: Blocked · Locked');
   assert.equal(f.aborted, true);
 });
 
