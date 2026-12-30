@@ -1,0 +1,163 @@
+{
+ "positive": [
+  ["Rename this tab for Priya Raman's visa paperwork", ["Priya",
+    "Raman"
+   ]],
+  ["Email Priya Raman about the lease", ["Priya",
+    "Raman"
+   ]],
+  ["Priya Raman", ["Priya",
+    "Raman"
+   ]],
+  ["priya raman needs the tax forms", ["priya",
+    "raman"
+   ]],
+  ["Draft a note to Priya and Raman", ["Priya",
+    "Raman"
+   ]],
+  ["Ask Priya Raman", ["Priya",
+    "Raman"
+   ]],
+  ["Help Priya Raman file taxes", ["Priya",
+    "Raman"
+   ]],
+  ["Call John Example tomorrow", ["John",
+    "Example"
+   ]],
+  ["Jane Example signed the form", ["Jane",
+    "Example"
+   ]],
+  ["Meeting with Dr. Anand Krishnamurthy", ["Anand",
+    "Krishnamurthy"
+   ]],
+  ["Send to Maria Garcia-Lopez", ["Maria",
+    "Garcia-Lopez"
+   ]],
+  ["Thanks, Olusegun Adeyemi", ["Olusegun",
+    "Adeyemi"
+   ]],
+  ["Wei Zhang and Mei Lin will join", ["Wei",
+    "Zhang",
+    "Mei",
+    "Lin"
+   ]],
+  ["Patient: Rosa Delgado, DOB 03/14/1981", ["Rosa",
+    "Delgado",
+    "03/14/1981"
+   ]],
+  ["Schedule Liam O'Connor for Tuesday", ["Liam",
+    "O'Connor"
+   ]],
+  ["Forward this to Kenji Watanabe", ["Kenji",
+    "Watanabe"
+   ]],
+  ["Siobhan Murphy asked about the refund", ["Siobhan",
+    "Murphy"
+   ]],
+  ["Write to Ahmed Al-Farsi in Muscat", ["Ahmed",
+    "Al-Farsi"
+   ]],
+  ["Remind Nadia to pay Ortiz", ["Nadia",
+    "Ortiz"
+   ]],
+  ["Lucas Example owes rent", ["Lucas",
+    "Example"
+   ]],
+  ["Notes from my call with Grace Example", ["Grace",
+    "Example"
+   ]],
+  ["bank account 123456789012", ["123456789012"
+   ]],
+  ["my account is 000123456789", ["000123456789"
+   ]],
+  ["acct 4410093827", ["4410093827"
+   ]],
+  ["account #: 55-1029-3847", ["55-1029-3847"
+   ]],
+  ["routing 021000021 account 9876543210", ["021000021",
+    "9876543210"
+   ]],
+  ["Checking 220011993344 at Example Credit Union", ["220011993344"
+   ]],
+  ["Wire to IBAN GB82WEST12345698765432", ["GB82WEST12345698765432"
+   ]],
+  ["Account number 3029 4410 9918", ["3029 4410 9918"
+   ]],
+  ["Email jane@example.org", ["jane@example.org"
+   ]],
+  ["Call me at 415-555-0182", ["415-555-0182"
+   ]],
+  ["SSN 123-45-6789", ["123-45-6789"
+   ]],
+  ["Card 4111 1111 1111 1111 exp 09/29", ["4111 1111 1111 1111"
+   ]],
+  ["password: hunter2example", ["hunter2example"
+   ]]
+ ],
+ "negative": [
+  ["Summarize the quarterly budget report", []],
+  ["Fix the failing test in the parser module", ["parser",
+    "module"
+   ]],
+  ["Rename the branch to main", ["main"
+   ]],
+  ["The meeting is on Tuesday at noon", ["Tuesday"
+   ]],
+  ["Use Python and Rust for the build", ["Python",
+    "Rust"
+   ]],
+  ["Explain how Viterbi decoding works", ["Viterbi"
+   ]],
+  ["Open the README and update the Install section", ["README",
+    "Install"
+   ]],
+  ["Refactor the HTTP Server class", ["HTTP",
+    "Server"
+   ]],
+  ["Order 3 apples and 12 eggs", ["3",
+    "12"
+   ]],
+  ["Version 1.12.0 shipped in December", ["1.12.0",
+    "December"
+   ]],
+  ["Ask the team to review the pull request", ["team"
+   ]],
+  ["Call the API with page size 100", ["API",
+    "100"
+   ]],
+  ["Draft a note to the landlord about the lease", ["landlord",
+    "lease"
+   ]],
+  ["Example output: hello world", ["Example",
+    "hello",
+    "world"
+   ]],
+  ["Set the Timeout to 30 seconds", ["Timeout",
+    "30"
+   ]],
+  ["Merge Request 4521 is ready", ["Merge",
+    "Request",
+    "4521"
+   ]],
+  ["The Apple Silicon Mac runs Metal", ["Apple",
+    "Silicon",
+    "Mac",
+    "Metal"
+   ]],
+  ["Thanks for the help", ["Thanks",
+    "help"
+   ]],
+  ["Compare GPU and CPU latency", ["GPU",
+    "CPU"
+   ]],
+  ["Write a Haiku About Autumn", ["Haiku",
+    "About",
+    "Autumn"
+   ]],
+  ["Line 42 throws a TypeError", ["42",
+    "TypeError"
+   ]],
+  ["Tag the release as v2", ["v2"
+   ]]
+ ]
+}

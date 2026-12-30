@@ -1,4 +1,10 @@
+#include "detection.h"
 #include "privacy.h"
+
+#include <gguf.h>
+
+#include <algorithm>
+#include <cmath>
 
 #include <cstring>
 #include <memory>
@@ -53,22 +59,57 @@ void emails(const std::string& s, std::vector<Span>& spans) {
     }
 }
 
+// A labeled number: "account 123…", "acct #: 55-1029…", "my account is 000…".
 void account(const std::string& s, size_t i, std::vector<Span>& spans) {
-    if (!boundary(s, i) || (!starts(s, i, "account") && !starts(s, i, "routing"))) return;
-    size_t p = i + 7, before = p;
+    if (!boundary(s, i)) return;
+    size_t p = i;
+    for (auto key : {std::string_view("account"), std::string_view("acct"), std::string_view("routing"),
+                     std::string_view("checking"), std::string_view("savings")}) {
+        if (starts(s, i, key)) { p += key.size(); break; }
+    }
+    if (p == i || (p < s.size() && word(s[p]))) return;
+    for (int fillers = 0; fillers < 4; ++fillers) {
+        size_t q = p;
+        skip_space(s, q);
+        size_t before = q;
+        for (auto filler : {std::string_view("number"), std::string_view("num"), std::string_view("no"),
+                            std::string_view("is")}) {
+            if (starts(s, q, filler) && (q + filler.size() == s.size() || !word(s[q + filler.size()]))) {
+                q += filler.size();
+                break;
+            }
+        }
+        if (q < s.size() && std::strchr(".:#=", s[q])) ++q;
+        if (q == before) break;
+        p = q;
+    }
     skip_space(s, p);
-    if (p > before && starts(s, p, "number")) p += 6;
-    else if (p > before && starts(s, p, "no")) { p += 2; if (p < s.size() && s[p] == '.') ++p; }
-    skip_space(s, p);
-    if (p < s.size() && (s[p] == ':' || s[p] == '#' || s[p] == '=')) {
-        ++p;
-        skip_space(s, p);
-    } else if (p == before) return;
-    size_t start = p;
-    if (p == s.size() || !digit(s[p])) return;
-    while (p < s.size() && p - start < 30 && (digit(s[p]) || s[p] == ' ' || s[p] == '-')) ++p;
+    size_t start = p, digits = 0;
+    if (p == s.size() || !digit(s[p]) || p == i) return;
+    while (p < s.size() && p - start < 40 && (digit(s[p]) || s[p] == ' ' || s[p] == '-')) digits += digit(s[p++]);
     while (p > start && !digit(s[p - 1])) --p;
-    if (p - start >= 5 && (p == s.size() || (!word(s[p]) && s[p] != '-'))) spans.push_back({start, p, "ACCOUNT"});
+    if (digits >= 5 && (p == s.size() || (!word(s[p]) && s[p] != '-'))) spans.push_back({start, p, "ACCOUNT"});
+}
+
+// IBAN with or without four-character groups; the mod-97 check keeps codes and hashes out.
+void iban(const std::string& s, size_t i, std::vector<Span>& spans) {
+    auto upper = [](char c) { return c >= 'A' && c <= 'Z'; };
+    if (!boundary(s, i) || s.size() - i < 15 || !upper(s[i]) || !upper(s[i + 1]) || !digit(s[i + 2]) || !digit(s[i + 3])) return;
+    std::string compact;
+    size_t p = i, end = i;
+    while (p < s.size() && compact.size() < 34) {
+        if (upper(s[p]) || digit(s[p])) { compact += s[p++]; end = p; }
+        else if (s[p] == ' ' && p + 1 < s.size() && (upper(s[p + 1]) || digit(s[p + 1])) && (compact.size() % 4 == 0)) ++p;
+        else break;
+    }
+    if (compact.size() < 15 || (end < s.size() && word(s[end]))) return;
+    int remainder = 0;
+    std::string rotated = compact.substr(4) + compact.substr(0, 4);
+    for (char c : rotated) {
+        int value = digit(c) ? c - '0' : c - 'A' + 10;
+        remainder = (remainder * (value > 9 ? 100 : 10) + value) % 97;
+    }
+    if (remainder == 1) spans.push_back({i, end, "ACCOUNT"});
 }
 
 void credentials(const std::string& s, size_t i, std::vector<Span>& spans, size_t& covered) {
@@ -158,29 +199,170 @@ void phone(const std::string& s, size_t i, std::vector<Span>& spans) {
     p += 8;
     if (p == n || !word(s[p])) spans.push_back({i, p, "PHONE"});
 }
+
+bool name_start(const std::string& s, size_t p) { return p < s.size() && s[p] >= 'A' && s[p] <= 'Z'; }
+
+// Words after a name that start with a capital letter but rarely belong to it.
+bool name_stop(std::string_view w) {
+    static constexpr std::string_view stops[] = {
+        "And", "Or", "But", "The", "To", "On", "At", "In", "For", "With", "From", "Of", "By", "Is", "Was",
+        "Will", "Has", "Had", "Said", "I", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
+        "Sunday", "January", "February", "March", "April", "May", "June", "July", "August", "September",
+        "October", "November", "December", "Today", "Tomorrow", "Yesterday"};
+    for (auto stop : stops) if (w == stop) return true;
+    return false;
 }
 
-std::vector<Span> detect(pf_ctx* ctx, const std::string& text) {
-    pf_entity* entities = nullptr;
-    size_t count = 0;
-    int result = pf_classify(ctx, text.data(), text.size(), 0.0f, &entities, &count);
-    auto cleanup = [&count](pf_entity* p) { pf_entities_free(p, count); };
-    std::unique_ptr<pf_entity, decltype(cleanup)> owned(entities, cleanup);
-    if (result != 0 || (count && !entities)) throw std::runtime_error("classification failed");
+size_t name_end(const std::string& s, size_t p) {
+    while (p < s.size() && (word(s[p]) || ((s[p] == '-' || s[p] == '\'') && p + 1 < s.size() && alpha(s[p + 1])))) ++p;
+    return p;
+}
+}
+
+std::vector<Span> pattern_spans(const std::string& text) {
     std::vector<Span> spans;
     emails(text, spans);
     size_t credential_end = 0;
     for (size_t i = 0; i < text.size(); ++i) {
         account(text, i, spans);
+        iban(text, i, spans);
         if (i >= credential_end) credentials(text, i, spans, credential_end);
         prefixed_credential(text, i, spans);
         phone(text, i, spans);
         numbers(text, i, spans);
     }
-    for (size_t i = 0; i < count; ++i) {
-        const auto& e = entities[i];
-        if (e.start < 0 || e.end <= e.start || static_cast<size_t>(e.end) > text.size()) throw std::runtime_error("invalid model span");
-        spans.push_back({static_cast<size_t>(e.start), static_cast<size_t>(e.end), label(e.label)});
+    return spans;
+}
+
+std::vector<Span> model_spans(const pf::ner::label_table& table, const std::vector<float>& emit,
+                              const int32_t* offsets, size_t tokens, const std::string& text) {
+    const int classes = static_cast<int>(table.labels.size());
+    std::vector<Span> spans;
+    std::vector<bool> covered(tokens, false);
+    auto add = [&](size_t first, size_t last, int category) {
+        size_t start = static_cast<size_t>(offsets[2 * first]), end = static_cast<size_t>(offsets[2 * last + 1]);
+        if (start >= end || end > text.size()) throw std::runtime_error("invalid model span");
+        // o200k folds the leading space into the token.
+        while (start < end && static_cast<unsigned char>(text[start]) <= ' ') ++start;
+        while (end > start && static_cast<unsigned char>(text[end - 1]) <= ' ') --end;
+        if (start < end) spans.push_back({start, end, label(table.category_name(category).c_str())});
+        for (size_t t = first; t <= last; ++t) covered[t] = true;
+    };
+    auto path = pf::ner::bioes_viterbi(table, emit, static_cast<int>(tokens), classes);
+    for (const auto& span : pf::ner::assemble_spans(table, path, emit, classes))
+        add(static_cast<size_t>(span.tok_begin), static_cast<size_t>(span.tok_end), span.cat);
+
+    // The best path drops tokens the model only leans towards, such as a surname
+    // after "and". Recover tokens whose name or entity probability is high enough.
+    std::vector<double> mass(table.categories.size());
+    for (size_t t = 0; t < tokens; ++t) {
+        if (covered[t]) continue;
+        std::fill(mass.begin(), mass.end(), 0.0);
+        double other = 0.0;
+        for (int c = 0; c < classes; ++c) {
+            double p = std::exp(emit[t * classes + c]);
+            int category = table.labels[c].cat;
+            if (category < 0) other += p;
+            else mass[category] += p;
+        }
+        int best = -1, name = -1;
+        double person = 0.0;
+        for (size_t c = 0; c < mass.size(); ++c) {
+            int category = static_cast<int>(c);
+            if (label(table.category_name(c).c_str()) == "PERSON") {
+                person += mass[c];
+                if (name < 0 || mass[c] > mass[name]) name = category;
+            }
+            if (best < 0 || mass[c] > mass[best]) best = category;
+        }
+        if (person >= 0.3) add(t, t, name);
+        else if (best >= 0 && 1.0 - other >= 0.5) add(t, t, best);
     }
+    return spans;
+}
+
+void refine_spans(const std::string& text, std::vector<Span>& spans) {
+    // A token can cover part of a word ("pr" + "iya"). Mask the whole word.
+    for (auto& span : spans) {
+        while (span.start > 0 && word(text[span.start - 1]) && word(text[span.start])) --span.start;
+        while (span.end < text.size() && word(text[span.end]) && word(text[span.end - 1])) ++span.end;
+    }
+    // A surname the model calls an ordinary word ("John Example") follows a name.
+    for (size_t i = 0, n = spans.size(); i < n; ++i) {
+        if (spans[i].label != "PERSON") continue;
+        size_t end = spans[i].end;
+        for (int extra = 0; extra < 2 && end + 1 < text.size() && text[end] == ' ' && name_start(text, end + 1); ++extra) {
+            size_t next = name_end(text, end + 1);
+            if (next - end - 1 < 2 || name_stop(std::string_view(text).substr(end + 1, next - end - 1))) break;
+            end = next;
+        }
+        spans[i].end = end;
+    }
+    std::sort(spans.begin(), spans.end(), [](const Span& a, const Span& b) {
+        return a.start != b.start ? a.start < b.start : a.end > b.end;
+    });
+    // One alias for a full name: merge people separated only by spaces.
+    std::vector<Span> merged;
+    for (auto& span : spans) {
+        if (!merged.empty() && merged.back().label == "PERSON" && span.label == "PERSON" &&
+            (span.start <= merged.back().end ||
+             (span.start == merged.back().end + 1 && text[merged.back().end] == ' '))) {
+            merged.back().end = std::max(merged.back().end, span.end);
+        } else merged.push_back(std::move(span));
+    }
+    spans = std::move(merged);
+}
+
+namespace {
+pf::ner::label_table table;
+}
+
+extern "C" int detection_load_labels(const char* path) {
+    gguf_init_params params{true, nullptr};
+    gguf_context* file = gguf_init_from_file(path, params);
+    if (!file) return 1;
+    int64_t key = gguf_find_key(file, "openai-privacy-filter.classifier.output_labels");
+    std::vector<std::string> labels;
+    if (key >= 0 && gguf_get_arr_type(file, key) == GGUF_TYPE_STRING)
+        for (size_t i = 0; i < gguf_get_arr_n(file, key); ++i) labels.emplace_back(gguf_get_arr_str(file, key, i));
+    gguf_free(file);
+    if (labels.empty()) return 1;
+    table = pf::ner::build_label_table(labels);
+    return 0;
+}
+
+std::vector<Span> detect(pf_ctx* ctx, const std::string& text) {
+    std::vector<Span> spans = pattern_spans(text);
+    int32_t *ids = nullptr, *offsets = nullptr;
+    float* logits = nullptr;
+    size_t tokens = 0;
+    auto cleanup = [&] { pf_buf_free(ids); pf_buf_free(offsets); pf_buf_free(logits); };
+    if (pf_tokenize(ctx, text.data(), text.size(), &ids, &offsets, &tokens) != 0) {
+        cleanup();
+        throw std::runtime_error("tokenization failed");
+    }
+    const size_t classes = table.labels.size();
+    if (tokens) {
+        if (!classes || pf_logits(ctx, ids, tokens, &logits) != 0) {
+            cleanup();
+            throw std::runtime_error("classification failed");
+        }
+        // Same per-row log-softmax as the engine's own decoder.
+        std::vector<float> emit(tokens * classes);
+        for (size_t t = 0; t < tokens; ++t) {
+            const float* row = logits + t * classes;
+            float top = *std::max_element(row, row + classes);
+            double sum = 0.0;
+            for (size_t c = 0; c < classes; ++c) sum += std::exp(double(row[c] - top));
+            double log_sum = std::log(sum);
+            for (size_t c = 0; c < classes; ++c) emit[t * classes + c] = float(double(row[c] - top) - log_sum);
+        }
+        try {
+            auto found = model_spans(table, emit, offsets, tokens, text);
+            spans.insert(spans.end(), found.begin(), found.end());
+        } catch (...) { cleanup(); throw; }
+    }
+    cleanup();
+    refine_spans(text, spans);
     return spans;
 }

@@ -4,7 +4,7 @@ CMAKE := $(LOCAL)/cmake/CMake.app/Contents/bin/cmake
 BUILD := $(LOCAL)/engine-build
 GGML := $(BUILD)/ggml/src
 BLOOD := $(LOCAL)/blood-package
-FLAGS := -O2 -std=c++17 -I$(LOCAL)/engine/include -I$(LOCAL)/include
+FLAGS := -O2 -std=c++17 -I$(LOCAL)/engine/include -I$(LOCAL)/engine/src -I$(LOCAL)/engine/ggml/include -I$(LOCAL)/include
 LIBS := $(BUILD)/libpf.a $(GGML)/libggml.a $(GGML)/libggml-cpu.a \
         $(GGML)/ggml-blas/libggml-blas.a $(GGML)/ggml-metal/libggml-metal.a $(GGML)/libggml-base.a
 FRAMEWORKS := -framework Foundation -framework Metal -framework MetalKit \
@@ -28,3 +28,5 @@ build:
 test:
 	clang++ $(FLAGS) sessions.cpp session_test.cpp -o $(LOCAL)/session_test
 	$(LOCAL)/session_test
+	clang++ $(FLAGS) detection.cpp detection_test.cpp $(LIBS) $(FRAMEWORKS) -o $(LOCAL)/detection_test
+	$(LOCAL)/detection_test

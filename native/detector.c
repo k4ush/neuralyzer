@@ -17,7 +17,7 @@ int detector_start(void) {
     }
     const char *device = getenv("PF_DEVICE");
     model = pf_load((*_NSGetArgv())[1], device ? device : "cpu", 0);
-    if (!model || pf_last_error(model)) {
+    if (!model || pf_last_error(model) || detection_load_labels((*_NSGetArgv())[1])) {
         fprintf(stderr, "model load failed: %s\n", model ? pf_last_error(model) : "allocation failed");
         pf_free(model);
         model = NULL;

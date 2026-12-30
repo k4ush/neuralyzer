@@ -1,0 +1,84 @@
+// Synthetic checks for detection rules and decoding. No model file is loaded.
+#include "detection.h"
+
+#include <cassert>
+#include <cmath>
+#include <iostream>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace {
+std::vector<std::string> masked(const std::string& text, const std::vector<Span>& spans) {
+    std::vector<std::string> values;
+    for (const auto& span : spans) values.push_back(span.label + ":" + text.substr(span.start, span.end - span.start));
+    return values;
+}
+
+std::vector<std::string> patterns(const std::string& text) { return masked(text, pattern_spans(text)); }
+
+std::vector<std::string> refined(const std::string& text, std::vector<Span> spans) {
+    refine_spans(text, spans);
+    return masked(text, spans);
+}
+
+const std::vector<std::string> labels{
+    "O", "B-first_name", "I-first_name", "E-first_name", "S-first_name",
+    "B-last_name", "I-last_name", "E-last_name", "S-last_name", "S-date"};
+
+// One row per token: probabilities by label name; the rest of the mass goes to O.
+std::vector<float> emissions(const std::vector<std::map<std::string, double>>& rows) {
+    std::vector<float> emit;
+    for (const auto& row : rows) {
+        double other = 1.0;
+        for (const auto& [name, p] : row) other -= p;
+        for (const auto& name : labels) {
+            double p = name == "O" ? other : (row.count(name) ? row.at(name) : 1e-6);
+            emit.push_back(static_cast<float>(std::log(p)));
+        }
+    }
+    return emit;
+}
+}
+
+int main() {
+    using V = std::vector<std::string>;
+    // Labeled bank numbers, including the earlier misses.
+    assert(patterns("bank account 123456789012") == V{"ACCOUNT:123456789012"});
+    assert(patterns("my account is 000123456789") == V{"ACCOUNT:000123456789"});
+    assert(patterns("acct 4410093827") == V{"ACCOUNT:4410093827"});
+    assert(patterns("account #: 55-1029-3847") == V{"ACCOUNT:55-1029-3847"});
+    assert(patterns("Checking 220011993344 at Example Credit Union") == V{"ACCOUNT:220011993344"});
+    assert(patterns("Account number 3029 4410 9918") == V{"ACCOUNT:3029 4410 9918"});
+    assert(patterns("Wire to GB82WEST12345698765432") == V{"ACCOUNT:GB82WEST12345698765432"});
+    assert(patterns("IBAN GB82 WEST 1234 5698 7654 32 today") == V{"ACCOUNT:GB82 WEST 1234 5698 7654 32"});
+    // Unlabeled or short numbers, failed checksums and ordinary words stay.
+    assert(patterns("account for 3 users").empty());
+    assert(patterns("Order 3 apples and 12 eggs").empty());
+    assert(patterns("savings of 12%").empty());
+    assert(patterns("GB00WEST12345698765432").empty());
+    assert(patterns("accountant 123456").empty());
+
+    // The best path drops a surname the model only leans towards (45%).
+    const std::string text = "Ask Priya and Raman";
+    const int32_t offsets[] = {0, 3, 3, 9, 9, 13, 13, 19};
+    auto table = pf::ner::build_label_table(labels);
+    auto emit = emissions({{}, {{"S-first_name", 0.99}}, {}, {{"S-last_name", 0.45}}});
+    assert(masked(text, model_spans(table, emit, offsets, 4, text)) == (V{"PERSON:Priya", "PERSON:Raman"}));
+    // Weak or non-name leanings stay unmasked.
+    emit = emissions({{}, {{"S-first_name", 0.99}}, {}, {{"S-last_name", 0.2}, {"S-date", 0.2}}});
+    assert(masked(text, model_spans(table, emit, offsets, 4, text)) == V{"PERSON:Priya"});
+
+    // Capitalized words after a name join it; common capitalized words don't.
+    assert(refined("Call John Example tomorrow", {{5, 9, "PERSON"}}) == V{"PERSON:John Example"});
+    assert(refined("Send to Maria Garcia-Lopez", {{8, 13, "PERSON"}}) == V{"PERSON:Maria Garcia-Lopez"});
+    assert(refined("Schedule Liam O'Connor Today", {{9, 13, "PERSON"}}) == V{"PERSON:Liam O'Connor"});
+    assert(refined("Tell John Monday", {{5, 9, "PERSON"}}) == V{"PERSON:John"});
+    assert(refined("Tell John and Mia", {{5, 9, "PERSON"}}) == V{"PERSON:John"});
+    assert(refined("Use John's API", {{4, 8, "PERSON"}}) == V{"PERSON:John"});
+    // Partial word tokens and two-part names become one whole-word alias.
+    assert(refined("priya raman needs forms", {{2, 5, "PERSON"}, {6, 11, "PERSON"}}) == V{"PERSON:priya raman"});
+    assert(refined("Priya Raman, 42", {{0, 5, "PERSON"}, {6, 11, "PERSON"}}) == V{"PERSON:Priya Raman"});
+    assert(refined("Priya, Raman", {{0, 5, "PERSON"}, {7, 12, "PERSON"}}) == (V{"PERSON:Priya", "PERSON:Raman"}));
+    std::cout << "detection tests passed\n";
+}
