@@ -10,8 +10,13 @@ function fixture(fetchImpl) {
   globalThis.fetch = fetchImpl;
   neuralyzer({ registerFlag() {}, registerCommand() {}, on(name, fn) { handlers[name] = fn; } });
   let aborted = false;
-  const ctx = { signal: new AbortController().signal, abort() { aborted = true; } };
+  const notices = [];
+  const ctx = {
+    signal: new AbortController().signal, abort() { aborted = true; },
+    ui: { notify(message) { notices.push(message); } },
+  };
   return {
+    notices,
     run: (payload, model) => handlers.before_provider_request({ payload }, { ...ctx, model }),
     end: message => handlers.message_end({ message }, ctx),
     shutdown: () => handlers.session_shutdown({}, ctx),
@@ -181,6 +186,7 @@ test('expired session is not replaced and tool paths are scrubbed', async () => 
     expired = true;
     assert.deepEqual(await f.run(payload), {});
     assert.equal(f.aborted(), true);
+    assert.match(f.notices[0], /new Pi session/);
     assert.equal(creates, 1);
   });
 });

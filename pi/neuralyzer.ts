@@ -45,6 +45,8 @@ function scrub(text: unknown, signal?: AbortSignal): Promise<string> {
   return result;
 }
 
+class LostSession extends Error {}
+
 async function postText(action: "scrub" | "restore", text: string, session: string, signal?: AbortSignal): Promise<string> {
   if ([...text].length > MAX_TEXT) throw Error("Unsupported text");
   const timeout = AbortSignal.timeout(10_000);
@@ -52,6 +54,7 @@ async function postText(action: "scrub" | "restore", text: string, session: stri
     method: "POST", headers: { "Content-Type": "application/json", "X-Neuralyzer-Session": session },
     body: JSON.stringify({ text }), redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   });
+  if (response.status === 404) throw new LostSession();
   if (!response.ok || response.redirected) throw Error("Text request failed");
   const result = object(await response.json());
   keys(result, ["text"]);
@@ -220,7 +223,8 @@ function configureNeuralyzer(pi: ExtensionAPI) {
     status(ctx, "Checking");
     try {
       const response = await fetch("http://127.0.0.1:8787/health", {
-        redirect: "error", signal: AbortSignal.timeout(1500),
+        // The first connection can include launchd activation and loading the model.
+        redirect: "error", signal: AbortSignal.timeout(10_000),
       });
       if (!response.ok || response.redirected || (await response.json()).ready !== true) throw Error();
       status(ctx, "On");
@@ -335,10 +339,15 @@ export default function neuralyzer(pi: ExtensionAPI) {
         queues.delete(signal);
         scope.abort();
       }
-    } catch {
+    } catch (error) {
       // Pi catches hook exceptions and otherwise sends the original payload.
       try { ctx.abort(); } catch { /* Still replace the original payload. */ }
       controls.status(ctx, "Blocked");
+      if (error instanceof LostSession) {
+        try {
+          ctx.ui.notify("Neuralyzer lost its mappings. Start a new Pi session before retrying.", "error");
+        } catch { /* A stale UI must not affect the replacement payload. */ }
+      }
       return INVALID;
     }
   });
