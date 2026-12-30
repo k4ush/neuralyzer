@@ -123,3 +123,7 @@ Patterns supplement the model for common email addresses, US phone and Social Se
 ## Tests
 
 With Node 22.18+ and the installed dependencies, run `make test`. With the server running, use `make smoke` for the HTTP and Pi adapter checks. Tests use invented data. See [native experiments](native/README.md) for the raw line filter and benchmark.
+
+## License
+
+Neuralyzer is licensed under the [MIT License](LICENSE). Third-party dependencies and model weights retain their own licenses.
