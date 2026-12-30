@@ -189,11 +189,65 @@ function isShortcut(value: unknown): value is Shortcut {
     parts.every(part => ["ctrl", "shift", "alt", "super"].includes(part));
 }
 
-// Pi creates a fresh extension instance on /reload. Remember only the toggle
-// within this process, never mappings, handles or a preference for future runs.
-const reloadKey = Symbol.for("neuralyzer.enabledOnReload");
-const runtime: typeof globalThis & { [reloadKey]?: Set<string> } = globalThis;
-const enabledOnReload = runtime[reloadKey] ??= new Set<string>();
+async function createSession(signal?: AbortSignal): Promise<string> {
+  const timeout = AbortSignal.timeout(10_000);
+  const response = await fetch("http://127.0.0.1:8787/sessions", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+    redirect: "error", signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
+  });
+  if (!response.ok || response.redirected) throw Error("Session creation failed");
+  const result = object(await response.json());
+  keys(result, ["session"]);
+  if (typeof result.session !== "string" || !/^[0-9a-f]{64}$/.test(result.session)) throw Error("Invalid session");
+  return result.session;
+}
+
+async function dropSession(id: string) {
+  try {
+    await fetch("http://127.0.0.1:8787/sessions", {
+      method: "DELETE", headers: { "X-Neuralyzer-Session": id },
+      redirect: "error", signal: AbortSignal.timeout(10_000),
+    });
+  } catch { /* The server also expires idle sessions. */ }
+}
+
+// Extension-only requests never share chat's restore map or issued placeholders.
+async function scrubBatch(texts: string[], lease: AbortSignal) {
+  const signal = AbortSignal.any([lease, AbortSignal.timeout(60_000)]);
+  const id = await createSession(signal);
+  try {
+    const results: string[] = [];
+    for (const text of texts) {
+      signal.throwIfAborted();
+      results.push(text === "" ? "" : await postText("scrub", text, id, signal));
+    }
+    signal.throwIfAborted();
+    return results;
+  } finally {
+    await dropSession(id);
+  }
+}
+
+type Manager = ExtensionContext["sessionManager"];
+type Owner = {
+  version: 1;
+  id: string;
+  mode: "off" | "on" | "locked" | "closed" | "conflict";
+  signal: AbortSignal;
+  scrub: typeof scrubBatch;
+  revoke(reason?: string): void;
+};
+
+// Different npm copies share the runner's manager, not an ExtensionAPI object.
+// A closed record prevents stale contexts from masquerading as an absent plugin.
+const guardKey = Symbol.for("@pi-kaush/pi-neuralyzer/guard");
+const reloadKey = Symbol.for("neuralyzer.enabledOnReload.v1");
+const runtime: typeof globalThis & {
+  [guardKey]?: WeakMap<Manager, Owner>;
+  [reloadKey]?: WeakMap<Manager, string>;
+} = globalThis;
+const owners = runtime[guardKey] ??= new WeakMap<Manager, Owner>();
+const enabledOnReload = runtime[reloadKey] ??= new WeakMap<Manager, string>();
 
 function configureNeuralyzer(pi: ExtensionAPI) {
   const visibility = process.env.NEURALYZER_STATUS;
@@ -202,6 +256,24 @@ function configureNeuralyzer(pi: ExtensionAPI) {
   let locked = false;
   let choosing = false;
   let closed = false;
+  let owner: Owner | undefined;
+
+  function publish(ctx: ExtensionContext, mode: Owner["mode"], reason?: string) {
+    const manager = ctx.sessionManager;
+    const previous = owners.get(manager);
+    if (previous && previous.mode !== "closed" && (previous !== owner || previous.mode === "conflict")) {
+      mode = "conflict";
+    }
+    const scope = new AbortController();
+    owner = Object.freeze({
+      version: 1, id: manager.getSessionId(), mode, signal: scope.signal,
+      scrub: scrubBatch, revoke: (reason?: string) => scope.abort(reason),
+    });
+    owners.set(manager, owner);
+    // Only the exact Off generation that reached shutdown may attest to it.
+    const endedOff = mode === "closed" && previous?.mode === "off" && previous.id === owner.id;
+    previous?.revoke(endedOff ? reason : undefined);
+  }
   const icons = { Checking: "…", On: "🛡️", Off: "🚫", Unavailable: "⚠️", Blocked: "⛔" };
   let state: keyof typeof icons = "Checking";
 
@@ -240,8 +312,11 @@ function configureNeuralyzer(pi: ExtensionAPI) {
 
   pi.on("session_start", async (event, ctx) => {
     locked = pi.getFlag("neuralyzer") === true;
-    const wasEnabled = event.reason === "reload" && enabledOnReload.delete(ctx.sessionManager.getSessionId());
+    const wasEnabled = event.reason === "reload" &&
+      enabledOnReload.get(ctx.sessionManager) === ctx.sessionManager.getSessionId();
+    enabledOnReload.delete(ctx.sessionManager);
     enabled = locked || wasEnabled;
+    publish(ctx, locked ? "locked" : enabled ? "on" : "off");
     if (!enabled) status(ctx, "Off");
     else if (ctx.mode === "tui") await check(ctx);
   });
@@ -266,9 +341,11 @@ function configureNeuralyzer(pi: ExtensionAPI) {
           "Your provider may receive original messages, restored names and tool results from earlier turns.");
         if (!confirmed || !idle()) return;
         enabled = false;
+        publish(ctx, "off");
         status(ctx, "Off");
       } else if (selection === "On") {
         enabled = true;
+        publish(ctx, "on");
         await check(ctx);
       }
     } finally {
@@ -294,7 +371,10 @@ function configureNeuralyzer(pi: ExtensionAPI) {
     enabled: () => enabled,
     closed: () => closed,
     status,
-    close() { closed = true; },
+    close(ctx: ExtensionContext, reason: string) {
+      closed = true;
+      if (owner) publish(ctx, "closed", reason);
+    },
   };
 }
 
@@ -305,17 +385,7 @@ export default function neuralyzer(pi: ExtensionAPI) {
 
   function getSession(): Promise<string> {
     if (controls.closed()) throw Error("Session closed");
-    if (!session) session = (async () => {
-      const response = await fetch("http://127.0.0.1:8787/sessions", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
-        redirect: "error", signal: AbortSignal.timeout(10_000),
-      });
-      if (!response.ok || response.redirected) throw Error("Session creation failed");
-      const result = object(await response.json());
-      keys(result, ["session"]);
-      if (typeof result.session !== "string" || !/^[0-9a-f]{64}$/.test(result.session)) throw Error("Invalid session");
-      return result.session;
-    })().catch(error => { session = undefined; throw error; });
+    if (!session) session = createSession().catch(error => { session = undefined; throw error; });
     return session;
   }
 
@@ -373,9 +443,9 @@ export default function neuralyzer(pi: ExtensionAPI) {
 
   pi.on("session_shutdown", async (event, ctx) => {
     if (event.reason === "reload" && controls.enabled()) {
-      enabledOnReload.add(ctx.sessionManager.getSessionId());
+      enabledOnReload.set(ctx.sessionManager, ctx.sessionManager.getSessionId());
     }
-    controls.close();
+    controls.close(ctx, event.reason);
     try {
       if (ctx.mode === "tui") ctx.ui.setStatus("priority:neuralyzer", undefined);
     } catch { /* Session UI already disposed. */ }
@@ -384,10 +454,7 @@ export default function neuralyzer(pi: ExtensionAPI) {
     if (!pending) return;
     try {
       const id = await pending;
-      await fetch("http://127.0.0.1:8787/sessions", {
-        method: "DELETE", headers: { "X-Neuralyzer-Session": id },
-        redirect: "error", signal: AbortSignal.timeout(10_000),
-      });
+      await dropSession(id);
     } catch { /* The server also expires idle sessions. */ }
   });
 }

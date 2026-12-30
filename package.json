@@ -1,6 +1,6 @@
 {
   "name": "@pi-kaush/pi-neuralyzer",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Scrub supported Pi requests with a local Neuralyzer server and restore placeholders in completed replies.",
   "license": "MIT",
   "type": "module",
@@ -15,8 +15,18 @@
     "redaction"
   ],
   "files": [
-    "pi/neuralyzer.ts"
+    "pi/neuralyzer.ts",
+    "pi/guard.mjs",
+    "pi/guard.d.mts"
   ],
+  "exports": {
+    "./guard": {
+      "types": "./pi/guard.d.mts",
+      "default": "./pi/guard.mjs"
+    },
+    "./pi/neuralyzer.ts": "./pi/neuralyzer.ts",
+    "./package.json": "./package.json"
+  },
   "pi": {
     "extensions": [
       "./pi/neuralyzer.ts"
@@ -38,6 +48,6 @@
     "registry": "https://registry.npmjs.org/"
   },
   "scripts": {
-    "test": "node --test pi/test.mjs pi/neuralyzer.test.mjs"
+    "test": "node --test pi/test.mjs pi/*.test.mjs"
   }
 }

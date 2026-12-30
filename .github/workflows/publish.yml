@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - 'pi/**/*.ts'
+      - 'pi/guard.mjs'
+      - 'pi/guard.d.mts'
       - 'package.json'
   workflow_dispatch:
 
@@ -35,7 +37,7 @@ jobs:
             const [pkg] = JSON.parse(readFileSync(0, "utf8"));
             assert.equal(pkg.name, "@pi-kaush/pi-neuralyzer");
             assert.deepEqual(pkg.files.map(f => f.path).sort(),
-              ["LICENSE", "README.md", "package.json", "pi/neuralyzer.ts"]);
+              ["LICENSE", "README.md", "package.json", "pi/guard.d.mts", "pi/guard.mjs", "pi/neuralyzer.ts"]);
           '
 
   publish:

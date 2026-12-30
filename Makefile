@@ -8,7 +8,7 @@ start stop status:
 
 test:
 	$(MAKE) -C native test
-	node --test pi/test.mjs pi/neuralyzer.test.mjs
+	node --test pi/test.mjs pi/*.test.mjs
 
 smoke:
 	node --test tests/provider.mjs
