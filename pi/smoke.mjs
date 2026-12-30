@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import neuralyzer from './neuralyzer.ts';
 
 const handlers = {};
-neuralyzer({ on(name, fn) { handlers[name] = fn; } });
+process.env.PI_CODING_AGENT_DIR = '.local/smoke-agent';
+neuralyzer({ registerFlag() {}, registerCommand() {}, on(name, fn) { handlers[name] = fn; } });
 let aborted = false;
 const ctx = { signal: new AbortController().signal, abort() { aborted = true; } };
 try {

@@ -8,7 +8,7 @@ start:
 
 test:
 	$(MAKE) -C native test
-	node --test pi/test.mjs
+	node --test pi/test.mjs pi/privacy.test.mjs
 
 smoke:
 	node --test tests/provider.mjs

@@ -56,11 +56,26 @@ Review the output. To use a stronger model, copy **only the scrubbed text into a
 
 ### Use the optional Pi extension instead
 
-Start Neuralyzer, then launch Pi with your usual model from this checkout:
+Start Neuralyzer. From this checkout, install the extension once, then launch Pi:
 
 ```fish
-pi -e ./pi/neuralyzer.ts
+pi install ./pi/neuralyzer.ts
+pi
 ```
+
+Pi loads the extension from this checkout, so keep it in place. Privacy starts **on** in each session. In the terminal, run `/privacy` while Pi is idle to switch it on or off. Turning it off requires confirmation: your next request may include original text from earlier turns. Turning it back on scrubs subsequent requests but cannot undo earlier disclosures.
+
+For a sensitive session, start Pi with the extension installed and run:
+
+```fish
+pi --privacy
+```
+
+This locks scrubbing on for the run. To turn it off, quit and start Pi without the flag. The flag requires the extension, not a provider key. It does **not** isolate Pi or restrict other extensions.
+
+The footer reports the extension's status, not every network connection. **Unavailable** means the local service didn't pass its readiness check. **Blocked** means the extension stopped a request. Check the server and supported request types. It never turns itself off on failure.
+
+No keyboard shortcut is assigned. To open the same selector with a shortcut, put e.g. `{"shortcut":"ctrl+shift+y"}` in `~/.pi/agent/neuralyzer.json` (or your Pi agent directory) and reload Pi. Use a modifier plus a letter or digit. Check `/hotkeys` for conflicts.
 
 Pi still handles your provider login. The extension creates one local mapping per Pi session, scrubs supported requests, and restores finalized assistant text. Placeholders can appear during streaming. It never restores commands or tool arguments. Don't combine the extension with the local Neuralyzer model.
 

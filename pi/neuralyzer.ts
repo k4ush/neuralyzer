@@ -1,5 +1,8 @@
 /** Opt in with `pi -e ./pi/neuralyzer.ts`. This is not a Pi sandbox. */
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 type ObjectValue = Record<string, unknown>;
 const INVALID = Object.freeze({});
@@ -172,13 +175,115 @@ async function sanitize(payload: unknown, signal?: AbortSignal): Promise<ObjectV
   return result;
 }
 
-export default function neuralyzer(pi: ExtensionAPI) {
-  let session: Promise<string> | undefined;
+type Shortcut = Parameters<ExtensionAPI["registerShortcut"]>[0];
+
+function isShortcut(value: unknown): value is Shortcut {
+  if (typeof value !== "string") return false;
+  const parts = value.split("+");
+  const key = parts.pop()!;
+  return /^[a-z0-9]$/.test(key) && parts.length > 0 &&
+    new Set(parts).size === parts.length &&
+    parts.every(part => ["ctrl", "shift", "alt", "super"].includes(part));
+}
+
+function configurePrivacy(pi: ExtensionAPI) {
+  let enabled = true;
+  let locked = false;
+  let choosing = false;
   let closed = false;
+  let state = "Checking";
+
+  function status(ctx: ExtensionContext, next: string) {
+    state = next;
+    // A stale UI must never cause a request hook to throw and send the original.
+    try {
+      if (closed || ctx.mode !== "tui") return;
+      ctx.ui.setStatus("neuralyzer", `Privacy: ${state}${locked ? " · Locked" : ""}`);
+    } catch { /* Session was replaced. */ }
+  }
+
+  async function check(ctx: ExtensionContext) {
+    status(ctx, "Checking");
+    try {
+      const response = await fetch("http://127.0.0.1:8787/health", {
+        redirect: "error", signal: AbortSignal.timeout(1500),
+      });
+      if (!response.ok || response.redirected || (await response.json()).ready !== true) throw Error();
+      status(ctx, "On");
+    } catch {
+      status(ctx, "Unavailable");
+    }
+  }
+
+  pi.registerFlag("privacy", {
+    type: "boolean", default: false,
+    description: "Keep Neuralyzer on for this Pi process; disallow turning it off",
+  });
+
+  pi.on("session_start", async (_event, ctx) => {
+    locked = pi.getFlag("privacy") === true;
+    if (ctx.mode === "tui") await check(ctx);
+  });
+
+  async function choose(ctx: ExtensionContext) {
+    if (closed || choosing || ctx.mode !== "tui" || !ctx.hasUI) return;
+    const idle = () => !closed && ctx.isIdle() && !ctx.hasPendingMessages();
+    if (!idle()) {
+      ctx.ui.notify("Wait until Pi is idle to change privacy.", "warning");
+      return;
+    }
+    if (locked) {
+      ctx.ui.notify(`Privacy: ${state}. --privacy keeps Neuralyzer on for this run.`, "info");
+      return;
+    }
+    choosing = true;
+    try {
+      const selection = await ctx.ui.select(`Privacy: ${state}`, enabled ? ["On", "Off"] : ["Off", "On"]);
+      if (!idle()) return;
+      if (selection === "Off" && enabled) {
+        const confirmed = await ctx.ui.confirm("Turn privacy off for this session?",
+          "Your provider may receive original messages, restored names and tool results from earlier turns.");
+        if (!confirmed || !idle()) return;
+        enabled = false;
+        status(ctx, "Off");
+      } else if (selection === "On") {
+        enabled = true;
+        await check(ctx);
+      }
+    } finally {
+      choosing = false;
+    }
+  }
+
+  const description = "Choose whether Neuralyzer scrubs this session";
+  pi.registerCommand("privacy", { description, handler: (_args, ctx) => choose(ctx) });
+  // Read only the user's Pi profile, never project settings or chat input.
+  const dir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
+  const path = join(dir, "neuralyzer.json");
+  if (existsSync(path)) {
+    try {
+      const shortcut = JSON.parse(readFileSync(path, "utf8")).shortcut;
+      if (!isShortcut(shortcut)) throw Error();
+      pi.registerShortcut(shortcut, { description, handler: choose });
+    } catch {
+      console.warn("Neuralyzer: invalid shortcut configuration. Use /privacy instead.");
+    }
+  }
+  return {
+    enabled: () => enabled,
+    closed: () => closed,
+    status,
+    close() { closed = true; },
+  };
+}
+
+export default function neuralyzer(pi: ExtensionAPI) {
+  const privacy = configurePrivacy(pi);
+  let session: Promise<string> | undefined;
   const issued = new Set<string>();
 
   function getSession(): Promise<string> {
-    if (closed) throw Error("Session closed");
+    if (privacy.closed()) throw Error("Session closed");
     if (!session) session = (async () => {
       const response = await fetch("http://127.0.0.1:8787/sessions", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
@@ -194,18 +299,20 @@ export default function neuralyzer(pi: ExtensionAPI) {
   }
 
   pi.on("before_provider_request", async (event, ctx) => {
+    if (!privacy.enabled() && !privacy.closed()) return;
     try {
       // The local provider already scrubs; combining both paths would mask twice.
       if (ctx.model?.baseUrl && /^https?:\/\/(?:127\.0\.0\.1|localhost):8787(?:\/|$)/i.test(ctx.model.baseUrl)) throw Error("Local provider cannot be combined with extension");
       const id = await getSession();
-      if (closed) throw Error("Session closed");
+      if (privacy.closed()) throw Error("Session closed");
       const scope = new AbortController();
       const signal = ctx.signal ? AbortSignal.any([ctx.signal, scope.signal]) : scope.signal;
       queues.set(signal, { session: id, issued: new Set(issued), results: new Map() });
       try {
         const result = await sanitize(event.payload, signal);
-        if (closed) throw Error("Session closed");
+        if (privacy.closed()) throw Error("Session closed");
         for (const match of JSON.stringify(result).matchAll(ALIAS)) issued.add(match[0]);
+        privacy.status(ctx, "On");
         return result;
       } finally {
         queues.delete(signal);
@@ -214,12 +321,13 @@ export default function neuralyzer(pi: ExtensionAPI) {
     } catch {
       // Pi catches hook exceptions and otherwise sends the original payload.
       try { ctx.abort(); } catch { /* Still replace the original payload. */ }
+      privacy.status(ctx, "Blocked");
       return INVALID;
     }
   });
 
   pi.on("message_end", async (event, ctx) => {
-    if (closed || !session || event.message.role !== "assistant") return;
+    if (!privacy.enabled() || privacy.closed() || !session || event.message.role !== "assistant") return;
     try {
       const id = await session;
       const message = event.message;
@@ -233,12 +341,12 @@ export default function neuralyzer(pi: ExtensionAPI) {
         }
         return { ...block, text };
       }));
-      if (!closed) return { message: { ...message, content } };
+      if (privacy.enabled() && !privacy.closed()) return { message: { ...message, content } };
     } catch { /* Keep the finalized message masked on any failure. */ }
   });
 
   pi.on("session_shutdown", async () => {
-    closed = true;
+    privacy.close();
     const pending = session;
     session = undefined;
     if (!pending) return;

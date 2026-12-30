@@ -1,13 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import neuralyzer from './neuralyzer.ts';
+process.env.PI_CODING_AGENT_DIR = '.local/test-agent';
 
 const ID = 'a'.repeat(64);
 function fixture(fetchImpl) {
   const handlers = {};
   const originalFetch = globalThis.fetch;
   globalThis.fetch = fetchImpl;
-  neuralyzer({ on(name, fn) { handlers[name] = fn; } });
+  neuralyzer({ registerFlag() {}, registerCommand() {}, on(name, fn) { handlers[name] = fn; } });
   let aborted = false;
   const ctx = { signal: new AbortController().signal, abort() { aborted = true; } };
   return {
@@ -124,7 +125,7 @@ test('fails closed on network errors, HTTP errors, redirects and malformed respo
 
 test('returns a harmless replacement even if abort throws', async () => {
   const handlers = {};
-  neuralyzer({ on(name, fn) { handlers[name] = fn; } });
+  neuralyzer({ registerFlag() {}, registerCommand() {}, on(name, fn) { handlers[name] = fn; } });
   assert.deepEqual(await handlers.before_provider_request({ payload: {} }, { model: { baseUrl: 'http://127.0.0.1:8787/v1' }, abort() { throw Error('abort failed'); } }), {});
 });
 
