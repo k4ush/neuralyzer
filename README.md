@@ -78,10 +78,10 @@ The first line of Pi's minimal footer shows 🛡️ when scrubbing is on and �
 | `NEURALYZER_STATUS` | Footer visibility |
 | --- | --- |
 | `active` (default) | Show 🛡️ or 🔒 and all warnings. Hide the off state. |
-| `all` | Also show 🔓 when off. |
+| `all` | Also show 🚫 when off. |
 | `none` | Hide all Neuralyzer footer statuses, including warnings. |
 
-For example, `env NEURALYZER_STATUS=all pi` shows the open lock in a normal session. The variable changes only the display, never whether Pi scrubs a request.
+For example, `env NEURALYZER_STATUS=all pi` shows the disabled icon in a normal session. The variable changes only the display, never whether Pi scrubs a request.
 
 No keyboard shortcut is assigned. To open the same selector with a shortcut, put e.g. `{"shortcut":"ctrl+shift+y"}` in `~/.pi/agent/neuralyzer.json` (or your Pi agent directory) and reload Pi. Use a modifier plus a letter or digit. Check `/hotkeys` for conflicts.
 

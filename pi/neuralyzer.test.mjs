@@ -121,10 +121,10 @@ test('none hides even failures without weakening locked mode', async t => {
   assert.ok(f.statuses.every(status => status.text === undefined));
 });
 
-test('all shows only an open lock when disabled', async t => {
+test('all shows only an disabled icon when disabled', async t => {
   const f = fixture(t, { visibility: 'all' });
   await f.start();
-  assert.equal(f.statuses.at(-1).text, '🔓');
+  assert.equal(f.statuses.at(-1).text, '🚫');
 });
 
 test('turning on checks health with GET, with no default shortcut', async t => {
@@ -176,7 +176,7 @@ test('turning off requires confirmation, bypasses requests, and can be turned on
   f.confirm(true);
   await f.command();
   assert.equal(f.confirms, 2);
-  assert.equal(f.statuses.at(-1).text, '🔓');
+  assert.equal(f.statuses.at(-1).text, '🚫');
   f.failFetch();
   const callsBefore = f.calls.length;
   assert.equal(await f.request(), undefined);
