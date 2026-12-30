@@ -4,7 +4,14 @@ import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import neuralyzer from './neuralyzer.ts';
 
-function fixture(t, { locked = false, shortcut, ready = true } = {}) {
+function fixture(t, { locked = false, shortcut, ready = true, visibility } = {}) {
+  const previousStatus = process.env.NEURALYZER_STATUS;
+  if (visibility === undefined) delete process.env.NEURALYZER_STATUS;
+  else process.env.NEURALYZER_STATUS = visibility;
+  t.after(() => {
+    if (previousStatus === undefined) delete process.env.NEURALYZER_STATUS;
+    else process.env.NEURALYZER_STATUS = previousStatus;
+  });
   const local = resolve('.local');
   mkdirSync(local, { recursive: true });
   const agentDir = mkdtempSync(join(local, 'neuralyzer-test-'));
@@ -37,6 +44,7 @@ function fixture(t, { locked = false, shortcut, ready = true } = {}) {
   };
   const ctx = {
     hasUI: true, mode: 'tui', isIdle: () => true, hasPendingMessages: () => false,
+    sessionManager: { getSessionId: () => 'synthetic-session' },
     signal: new AbortController().signal,
     abort() { aborted = true; },
     ui: {
@@ -50,8 +58,13 @@ function fixture(t, { locked = false, shortcut, ready = true } = {}) {
   neuralyzer(pi);
   return {
     flags, commands, shortcuts, statuses, calls, ctx,
-    start: () => handlers.session_start({}, ctx),
-    stop: () => handlers.session_shutdown({}, ctx),
+    start: (reason = 'startup') => handlers.session_start({ reason }, ctx),
+    stop: (reason = 'quit') => handlers.session_shutdown({ reason }, ctx),
+    reload: async () => {
+      await handlers.session_shutdown({ reason: 'reload' }, ctx);
+      neuralyzer(pi);
+      await handlers.session_start({ reason: 'reload' }, ctx);
+    },
     command: () => commands.neuralyzer.handler('', ctx),
     request: () => handlers.before_provider_request({ payload: { model: 'm', messages: [{ role: 'user', content: 'synthetic' }] } }, ctx),
     choose(value) { selection = value; },
@@ -70,11 +83,55 @@ function status(f, state) {
   assert.match(last.text, new RegExp(state, 'i'));
 }
 
-test('starts on, checks health with GET, and has no default shortcut', async t => {
+async function turnOn(f) {
+  await f.start();
+  f.choose('On');
+  await f.command();
+}
+
+test('ordinary sessions start off without a footer or service request', async t => {
+  const f = fixture(t);
+  await f.start();
+  assert.equal(f.statuses.at(-1)?.text, undefined);
+  assert.equal(await f.request(), undefined);
+  assert.equal(f.calls.length, 0);
+  f.choose('On');
+  await f.command();
+  f.choose('Off');
+  f.confirm(true);
+  await f.command();
+  assert.equal(f.statuses.at(-1)?.text, undefined);
+});
+
+test('a manual on setting survives extension reload within the session', async t => {
+  const f = fixture(t);
+  await turnOn(f);
+  await f.reload();
+  status(f, 'on');
+  f.failFetch();
+  assert.deepEqual(await f.request(), {});
+  assert.equal(f.aborted, true);
+});
+
+test('none hides even failures without weakening locked mode', async t => {
+  const f = fixture(t, { locked: true, ready: false, visibility: 'none' });
+  await f.start();
+  assert.deepEqual(await f.request(), {});
+  assert.ok(f.aborted);
+  assert.ok(f.statuses.every(status => status.text === undefined));
+});
+
+test('all shows only an open lock when disabled', async t => {
+  const f = fixture(t, { visibility: 'all' });
+  await f.start();
+  assert.equal(f.statuses.at(-1).text, '🔓');
+});
+
+test('turning on checks health with GET, with no default shortcut', async t => {
   const f = fixture(t);
   assert.equal(f.flags.neuralyzer.type, 'boolean');
   assert.deepEqual(Object.keys(f.shortcuts), []);
-  await f.start();
+  await turnOn(f);
   const health = f.calls.find(call => call.url.endsWith('/health'));
   assert.ok(health);
   assert.equal(health.options.method ?? 'GET', 'GET');
@@ -86,7 +143,7 @@ test('starts on, checks health with GET, and has no default shortcut', async t =
 
 test('footer distinguishes active, blocked and unloaded states', async t => {
   const f = fixture(t);
-  await f.start();
+  await turnOn(f);
   assert.equal(f.statuses.at(-1).text, '🔒 Neuralyzer: On');
   f.failFetch();
   await f.request();
@@ -97,12 +154,12 @@ test('footer distinguishes active, blocked and unloaded states', async t => {
 
 test('reports unavailable when health is not ready or fails', async t => {
   await t.test('not ready', async t => {
-    const f = fixture(t, { ready: false });
+    const f = fixture(t, { locked: true, ready: false });
     await f.start();
     status(f, 'unavailable');
   });
   await t.test('fetch fails', async t => {
-    const f = fixture(t);
+    const f = fixture(t, { locked: true });
     f.failFetch();
     await f.start();
     status(f, 'unavailable');
@@ -110,8 +167,8 @@ test('reports unavailable when health is not ready or fails', async t => {
 });
 
 test('turning off requires confirmation, bypasses requests, and can be turned on again', async t => {
-  const f = fixture(t);
-  await f.start();
+  const f = fixture(t, { visibility: 'all' });
+  await turnOn(f);
   f.choose('Off');
   await f.command();
   assert.equal(f.confirms, 1);
@@ -119,8 +176,7 @@ test('turning off requires confirmation, bypasses requests, and can be turned on
   f.confirm(true);
   await f.command();
   assert.equal(f.confirms, 2);
-  status(f, 'off');
-  assert.equal(f.statuses.at(-1).text, '<bold><error>🚨 Neuralyzer: OFF</error></bold>');
+  assert.equal(f.statuses.at(-1).text, '🔓');
   f.failFetch();
   const callsBefore = f.calls.length;
   assert.equal(await f.request(), undefined);
@@ -135,7 +191,7 @@ test('turning off requires confirmation, bypasses requests, and can be turned on
 
 test('canceling the selection leaves Neuralyzer on', async t => {
   const f = fixture(t);
-  await f.start();
+  await turnOn(f);
   f.choose(undefined);
   await f.command();
   assert.equal(f.confirms, 0);
@@ -166,12 +222,12 @@ test('/neuralyzer only opens in an idle TUI with no pending messages', async t =
     ['pending messages', { hasPendingMessages: () => true }],
   ]) await t.test(name, async t => {
     const f = fixture(t);
-    await f.start();
+    await turnOn(f);
     Object.assign(f.ctx, override);
     f.choose('Off');
     f.confirm(true);
     await f.command();
-    assert.equal(f.selects, 0);
+    assert.equal(f.selects, 1);
     assert.equal(f.confirms, 0);
     f.failFetch();
     assert.deepEqual(await f.request(), {});

@@ -186,12 +186,20 @@ function isShortcut(value: unknown): value is Shortcut {
     parts.every(part => ["ctrl", "shift", "alt", "super"].includes(part));
 }
 
+// Pi creates a fresh extension instance on /reload. Remember only the toggle
+// within this process, never mappings, handles or a preference for future runs.
+const reloadKey = Symbol.for("neuralyzer.enabledOnReload");
+const runtime: typeof globalThis & { [reloadKey]?: Set<string> } = globalThis;
+const enabledOnReload = runtime[reloadKey] ??= new Set<string>();
+
 function configureNeuralyzer(pi: ExtensionAPI) {
+  const visibility = process.env.NEURALYZER_STATUS;
+  // Until Pi supplies launch flags, never let a request bypass scrubbing.
   let enabled = true;
   let locked = false;
   let choosing = false;
   let closed = false;
-  const icons = { Checking: "…", On: "🔒", Off: "🚨", Unavailable: "⚠️", Blocked: "⛔" };
+  const icons = { Checking: "…", On: "🔒", Off: "🔓", Unavailable: "⚠️", Blocked: "⛔" };
   let state: keyof typeof icons = "Checking";
 
   function status(ctx: ExtensionContext, next: typeof state) {
@@ -199,10 +207,11 @@ function configureNeuralyzer(pi: ExtensionAPI) {
     // A stale UI must never cause a request hook to throw and send the original.
     try {
       if (closed || ctx.mode !== "tui") return;
-      const label = `${icons[state]} Neuralyzer: ${state === "Off" ? "OFF" : state}${locked ? " · Locked" : ""}`;
-      const { theme } = ctx.ui;
-      // Pi's minimal footer places priority statuses on the main line, even with stats hidden.
-      ctx.ui.setStatus("priority:neuralyzer", state === "Off" ? theme.bold(theme.fg("error", label)) : label);
+      const hidden = visibility === "none" || (state === "Off" && visibility !== "all");
+      const label = state === "Off" ? icons.Off :
+        `${icons[state]} Neuralyzer: ${state}${locked ? " · Locked" : ""}`;
+      // The minimal footer puts priority statuses on its first line.
+      ctx.ui.setStatus("priority:neuralyzer", hidden ? undefined : label);
     } catch { /* Session was replaced. */ }
   }
 
@@ -224,9 +233,12 @@ function configureNeuralyzer(pi: ExtensionAPI) {
     description: "Keep Neuralyzer on for this Pi process; disallow turning it off",
   });
 
-  pi.on("session_start", async (_event, ctx) => {
+  pi.on("session_start", async (event, ctx) => {
     locked = pi.getFlag("neuralyzer") === true;
-    if (ctx.mode === "tui") await check(ctx);
+    const wasEnabled = event.reason === "reload" && enabledOnReload.delete(ctx.sessionManager.getSessionId());
+    enabled = locked || wasEnabled;
+    if (!enabled) status(ctx, "Off");
+    else if (ctx.mode === "tui") await check(ctx);
   });
 
   async function choose(ctx: ExtensionContext) {
@@ -349,7 +361,10 @@ export default function neuralyzer(pi: ExtensionAPI) {
     } catch { /* Keep the finalized message masked on any failure. */ }
   });
 
-  pi.on("session_shutdown", async (_event, ctx) => {
+  pi.on("session_shutdown", async (event, ctx) => {
+    if (event.reason === "reload" && controls.enabled()) {
+      enabledOnReload.add(ctx.sessionManager.getSessionId());
+    }
     controls.close();
     try {
       if (ctx.mode === "tui") ctx.ui.setStatus("priority:neuralyzer", undefined);

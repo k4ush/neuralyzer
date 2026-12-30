@@ -63,7 +63,7 @@ pi install ./pi/neuralyzer.ts
 pi
 ```
 
-Pi loads the extension from this checkout, so keep it in place. Neuralyzer starts **on** in each session. In the terminal, run `/neuralyzer` while Pi is idle to switch it on or off. Turning it off requires confirmation: your next request may include original text from earlier turns. Turning it back on scrubs subsequent requests but cannot undo earlier disclosures.
+Pi loads the extension from this checkout, so keep it in place. Plain `pi` starts with Neuralyzer **off**, including when resuming a conversation. No server is needed while it's off. Run `/neuralyzer` while Pi is idle to turn scrubbing on for this session. Turning it off requires confirmation: your next request may include original text from earlier turns. Turning it back on cannot undo earlier disclosures.
 
 For a sensitive session, start Pi with the extension installed and run:
 
@@ -73,7 +73,15 @@ pi --neuralyzer
 
 This locks scrubbing on for the run. To turn it off, quit and start Pi without the flag. The flag requires the extension, not a provider key. It does **not** isolate Pi or restrict other extensions.
 
-The footer reports the extension's status, not every network connection. **Unavailable** means the local service didn't pass its readiness check. **Blocked** means the extension stopped a request. Check the server and supported request types. It never turns itself off on failure.
+The lock appears on the first line of Pi's minimal footer when scrubbing is on. It reports the extension's status, not every network connection. **Unavailable** means the local service didn't pass its readiness check. **Blocked** means the extension stopped a request. It never turns itself off on failure.
+
+| `NEURALYZER_STATUS` | Footer visibility |
+| --- | --- |
+| `active` (default) | Show 🔒 when on and all warnings. Hide the off state. |
+| `all` | Also show 🔓 when off. |
+| `none` | Hide all Neuralyzer footer statuses, including warnings. |
+
+For example, `env NEURALYZER_STATUS=all pi` shows the open lock in a normal session. The variable changes only the display, never whether Pi scrubs a request.
 
 No keyboard shortcut is assigned. To open the same selector with a shortcut, put e.g. `{"shortcut":"ctrl+shift+y"}` in `~/.pi/agent/neuralyzer.json` (or your Pi agent directory) and reload Pi. Use a modifier plus a letter or digit. Check `/hotkeys` for conflicts.
 
