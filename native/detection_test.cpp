@@ -24,7 +24,7 @@ std::vector<std::string> refined(const std::string& text, std::vector<Span> span
 
 const std::vector<std::string> labels{
     "O", "B-first_name", "I-first_name", "E-first_name", "S-first_name",
-    "B-last_name", "I-last_name", "E-last_name", "S-last_name", "S-date"};
+    "B-last_name", "I-last_name", "E-last_name", "S-last_name", "S-date", "S-company_name"};
 
 // One row per token: probabilities by label name; the rest of the mass goes to O.
 std::vector<float> emissions(const std::vector<std::map<std::string, double>>& rows) {
@@ -68,6 +68,18 @@ int main() {
     // Weak or non-name leanings stay unmasked.
     emit = emissions({{}, {{"S-first_name", 0.99}}, {}, {{"S-last_name", 0.2}, {"S-date", 0.2}}});
     assert(masked(text, model_spans(table, emit, offsets, 4, text)) == V{"PERSON:Priya"});
+
+    // A bare name: the model only leans weakly (43%) towards the first word.
+    const std::string bare = "Priya Raman";
+    const int32_t bare_offsets[] = {0, 3, 3, 5, 5, 11};
+    emit = emissions({{{"S-company_name", 0.19}}, {{"S-company_name", 0.43}}, {{"S-company_name", 0.59}}});
+    std::vector<Span> spans = model_spans(table, emit, bare_offsets, 3, bare);
+    assert(refined(bare, spans) == (V{"COMPANY_NAME:Priya", "COMPANY_NAME:Raman"}));
+    // The same weak lean without a detected capitalized neighbor stays.
+    const std::string title = "Write a Haiku About Autumn";
+    const int32_t title_offsets[] = {0, 5, 5, 7, 7, 10, 10, 13, 13, 19, 19, 26};
+    emit = emissions({{}, {}, {{"S-date", 0.27}}, {{"S-date", 0.42}}, {}, {}});
+    assert(model_spans(table, emit, title_offsets, 6, title).empty());
 
     // Capitalized words after a name join it; common capitalized words don't.
     assert(refined("Call John Example tomorrow", {{5, 9, "PERSON"}}) == V{"PERSON:John Example"});

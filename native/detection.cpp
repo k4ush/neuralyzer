@@ -239,14 +239,17 @@ std::vector<Span> model_spans(const pf::ner::label_table& table, const std::vect
     const int classes = static_cast<int>(table.labels.size());
     std::vector<Span> spans;
     std::vector<bool> covered(tokens, false);
-    auto add = [&](size_t first, size_t last, int category) {
+    auto add_label = [&](size_t first, size_t last, std::string kind) {
         size_t start = static_cast<size_t>(offsets[2 * first]), end = static_cast<size_t>(offsets[2 * last + 1]);
         if (start >= end || end > text.size()) throw std::runtime_error("invalid model span");
         // o200k folds the leading space into the token.
         while (start < end && static_cast<unsigned char>(text[start]) <= ' ') ++start;
         while (end > start && static_cast<unsigned char>(text[end - 1]) <= ' ') --end;
-        if (start < end) spans.push_back({start, end, label(table.category_name(category).c_str())});
+        if (start < end) spans.push_back({start, end, std::move(kind)});
         for (size_t t = first; t <= last; ++t) covered[t] = true;
+    };
+    auto add = [&](size_t first, size_t last, int category) {
+        add_label(first, last, label(table.category_name(category).c_str()));
     };
     auto path = pf::ner::bioes_viterbi(table, emit, static_cast<int>(tokens), classes);
     for (const auto& span : pf::ner::assemble_spans(table, path, emit, classes))
@@ -255,6 +258,7 @@ std::vector<Span> model_spans(const pf::ner::label_table& table, const std::vect
     // The best path drops tokens the model only leans towards, such as a surname
     // after "and". Recover tokens whose name or entity probability is high enough.
     std::vector<double> mass(table.categories.size());
+    std::vector<double> weak(tokens, 0.0);
     for (size_t t = 0; t < tokens; ++t) {
         if (covered[t]) continue;
         std::fill(mass.begin(), mass.end(), 0.0);
@@ -277,6 +281,24 @@ std::vector<Span> model_spans(const pf::ner::label_table& table, const std::vect
         }
         if (person >= 0.3) add(t, t, name);
         else if (best >= 0 && 1.0 - other >= 0.5) add(t, t, best);
+        else weak[t] = 1.0 - other;
+    }
+
+    // Bare names have no context ("Priya Raman"): the model may only lean
+    // towards one word. Join a weak capitalized word to a detected capitalized neighbor.
+    auto word_start = [&](size_t p) { while (p > 0 && word(text[p - 1])) --p; return p; };
+    auto word_stop = [&](size_t p) { while (p < text.size() && word(text[p])) ++p; return p; };
+    const std::vector<Span> found = spans;
+    for (size_t t = 0; t < tokens; ++t) {
+        if (covered[t] || weak[t] < 0.35) continue;
+        size_t first = word_start(static_cast<size_t>(offsets[2 * t + 1]) - 1);
+        size_t last = word_stop(first);
+        if (!name_start(text, first)) continue;
+        for (const auto& span : found) {
+            size_t start = word_start(span.start), end = word_stop(span.end);
+            bool next = (end + 1 == first && text[end] == ' ') || (last + 1 == start && text[last] == ' ');
+            if (next && name_start(text, start)) { add_label(t, t, span.label); break; }
+        }
     }
     return spans;
 }
