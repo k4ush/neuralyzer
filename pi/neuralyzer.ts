@@ -232,7 +232,7 @@ type Manager = ExtensionContext["sessionManager"];
 type Owner = {
   version: 1;
   id: string;
-  mode: "off" | "on" | "locked" | "closed" | "conflict";
+  mode: "off" | "on" | "locked" | "closed" | "conflict" | "unsupported";
   signal: AbortSignal;
   scrub: typeof scrubBatch;
   revoke(reason?: string): void;
@@ -249,7 +249,27 @@ const runtime: typeof globalThis & {
 const owners = runtime[guardKey] ??= new WeakMap<Manager, Owner>();
 const enabledOnReload = runtime[reloadKey] ??= new WeakMap<Manager, string>();
 
-function configureNeuralyzer(pi: ExtensionAPI) {
+// The oldest Pi verified with this hook set. Older or unknown hosts never look protected.
+const MINIMUM_PI = [1, 12, 0];
+
+async function hostPiVersion(): Promise<string | undefined> {
+  try {
+    // Pi maps this import to the running host, not to a separately installed copy.
+    const { VERSION } = await import("@earendil-works/pi-coding-agent");
+    return typeof VERSION === "string" ? VERSION : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function supportedPi(version: string | undefined): boolean {
+  const parts = /^(\d+)\.(\d+)\.(\d+)/.exec(version ?? "")?.slice(1).map(Number);
+  if (!parts) return false;
+  for (let i = 0; i < 3; i++) if (parts[i] !== MINIMUM_PI[i]) return parts[i] > MINIMUM_PI[i];
+  return true;
+}
+
+function configureNeuralyzer(pi: ExtensionAPI, hostVersion: () => Promise<string | undefined>) {
   const visibility = process.env.NEURALYZER_STATUS;
   // Until Pi supplies launch flags, never let a request bypass scrubbing.
   let enabled = true;
@@ -257,6 +277,8 @@ function configureNeuralyzer(pi: ExtensionAPI) {
   let choosing = false;
   let closed = false;
   let owner: Owner | undefined;
+  // Unknown until session_start. Before then every request is scrubbed.
+  let unsupported: string | undefined;
 
   function publish(ctx: ExtensionContext, mode: Owner["mode"], reason?: string) {
     const manager = ctx.sessionManager;
@@ -312,10 +334,22 @@ function configureNeuralyzer(pi: ExtensionAPI) {
 
   pi.on("session_start", async (event, ctx) => {
     locked = pi.getFlag("neuralyzer") === true;
+    const version = await hostVersion();
+    unsupported = supportedPi(version) ? undefined :
+      `Neuralyzer needs Pi ${MINIMUM_PI.join(".")} or later (found ${version ?? "unknown"}).`;
+    if (unsupported && locked) {
+      // Keep the lock so the request hook blocks every turn instead of sending raw text.
+      enabled = true;
+      enabledOnReload.delete(ctx.sessionManager);
+      publish(ctx, "unsupported");
+      status(ctx, "Blocked");
+      try { ctx.ui.notify(`${unsupported} Requests are blocked for this run.`, "error"); } catch { /* No UI. */ }
+      return;
+    }
     const wasEnabled = event.reason === "reload" &&
       enabledOnReload.get(ctx.sessionManager) === ctx.sessionManager.getSessionId();
     enabledOnReload.delete(ctx.sessionManager);
-    enabled = locked || wasEnabled;
+    enabled = locked || (wasEnabled && !unsupported);
     publish(ctx, locked ? "locked" : enabled ? "on" : "off");
     if (!enabled) status(ctx, "Off");
     else if (ctx.mode === "tui") await check(ctx);
@@ -329,7 +363,8 @@ function configureNeuralyzer(pi: ExtensionAPI) {
       return;
     }
     if (locked) {
-      ctx.ui.notify(`Neuralyzer: ${state}. --neuralyzer keeps Neuralyzer on for this run.`, "info");
+      ctx.ui.notify(unsupported ? `${unsupported} Requests are blocked for this run.` :
+        `Neuralyzer: ${state}. --neuralyzer keeps Neuralyzer on for this run.`, unsupported ? "error" : "info");
       return;
     }
     choosing = true;
@@ -343,6 +378,8 @@ function configureNeuralyzer(pi: ExtensionAPI) {
         enabled = false;
         publish(ctx, "off");
         status(ctx, "Off");
+      } else if (selection === "On" && unsupported) {
+        ctx.ui.notify(`${unsupported} Neuralyzer stays off.`, "error");
       } else if (selection === "On") {
         enabled = true;
         publish(ctx, "on");
@@ -370,6 +407,7 @@ function configureNeuralyzer(pi: ExtensionAPI) {
   return {
     enabled: () => enabled,
     closed: () => closed,
+    unsupported: () => unsupported,
     status,
     close(ctx: ExtensionContext, reason: string) {
       closed = true;
@@ -379,7 +417,12 @@ function configureNeuralyzer(pi: ExtensionAPI) {
 }
 
 export default function neuralyzer(pi: ExtensionAPI) {
-  const controls = configureNeuralyzer(pi);
+  createNeuralyzer(hostPiVersion)(pi);
+}
+
+/** For tests: substitute the host Pi version lookup. */
+export const createNeuralyzer = (hostVersion: () => Promise<string | undefined>) => (pi: ExtensionAPI) => {
+  const controls = configureNeuralyzer(pi, hostVersion);
   let session: Promise<string> | undefined;
   const issued = new Set<string>();
 
@@ -392,6 +435,7 @@ export default function neuralyzer(pi: ExtensionAPI) {
   pi.on("before_provider_request", async (event, ctx) => {
     if (!controls.enabled() && !controls.closed()) return;
     try {
+      if (controls.unsupported()) throw Error("Unsupported Pi");
       // The local provider already scrubs; combining both paths would mask twice.
       if (ctx.model?.baseUrl && /^https?:\/\/(?:127\.0\.0\.1|localhost):8787(?:\/|$)/i.test(ctx.model.baseUrl)) throw Error("Local provider cannot be combined with extension");
       const id = await getSession();
@@ -457,4 +501,4 @@ export default function neuralyzer(pi: ExtensionAPI) {
       await dropSession(id);
     } catch { /* The server also expires idle sessions. */ }
   });
-}
+};

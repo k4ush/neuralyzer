@@ -2,7 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { resolve, join } from 'node:path';
-import neuralyzer from './neuralyzer.ts';
+import { createNeuralyzer } from './neuralyzer.ts';
+
+// Stand in for a verified Pi host.
+const neuralyzer = createNeuralyzer(async () => '1.12.0');
 
 function fixture(t, { locked = false, shortcut, ready = true, visibility } = {}) {
   const previousStatus = process.env.NEURALYZER_STATUS;

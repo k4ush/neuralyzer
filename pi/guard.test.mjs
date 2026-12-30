@@ -4,7 +4,10 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { guardV1 } from '@pi-kaush/pi-neuralyzer/guard';
-import neuralyzer from './neuralyzer.ts';
+import { createNeuralyzer } from './neuralyzer.ts';
+
+// Stand in for a verified Pi host.
+const neuralyzer = createNeuralyzer(async () => '1.12.0');
 
 const model = Object.freeze({ provider: 'demo', id: 'test', api: 'openai-completions', baseUrl: 'https://example.invalid' });
 const items = Object.freeze([
