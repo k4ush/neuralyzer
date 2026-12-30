@@ -56,14 +56,16 @@ Review the output. To use a stronger model, copy **only the scrubbed text into a
 
 ### Use the optional Pi extension instead
 
-Start Neuralyzer. From this checkout, install the extension once, then launch Pi:
+The npm package contains only the Pi extension. Install and start the local server separately using the steps above. Once the package is published, install it in Pi:
 
 ```fish
-pi install ./pi/neuralyzer.ts
+pi install npm:@pi-kaush/pi-neuralyzer
 pi
 ```
 
-Pi loads the extension from this checkout, so keep it in place. Plain `pi` starts with Neuralyzer **off**, including when resuming a conversation. No server is needed while it's off. Run `/neuralyzer` while Pi is idle to turn scrubbing on for this session. Turning it off requires confirmation: your next request may include original text from earlier turns. Turning it back on cannot undo earlier disclosures.
+To use the source checkout instead, run `pi install ./pi/neuralyzer.ts` from the repository root. Install only one copy of the extension.
+
+Plain `pi` starts with Neuralyzer **off**, including when resuming a conversation. No server is needed while it's off. Run `/neuralyzer` while Pi is idle to turn scrubbing on for this session. Turning it off requires confirmation: your next request may include original text from earlier turns. Turning it back on cannot undo earlier disclosures.
 
 For a sensitive session, start Pi with the extension installed and run:
 
@@ -123,6 +125,12 @@ Patterns supplement the model for common email addresses, US phone and Social Se
 ## Tests
 
 With Node 22.18+ and the installed dependencies, run `make test`. With the server running, use `make smoke` for the HTTP and Pi adapter checks. Tests use invented data. See [native experiments](native/README.md) for the raw line filter and benchmark.
+
+## Publishing the Pi extension
+
+After the initial npm release, pushes to `main` that change extension TypeScript or `package.json` run the Pi tests and check the tarball before publishing. The patch number comes from the [workflow run](https://github.com/k4ush/neuralyzer/actions/workflows/publish.yml); the manifest sets the major and minor versions. Native-only changes do not publish.
+
+npm trusts the GitHub Actions workflow `k4ush/neuralyzer` → `publish.yml` → environment `npm`. No npm token is stored in GitHub.
 
 ## License
 

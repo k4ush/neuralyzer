@@ -1,0 +1,79 @@
+name: Publish Pi extension
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'pi/**/*.ts'
+      - 'package.json'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: neuralyzer-npm
+  queue: max
+
+jobs:
+  check:
+    if: github.repository == 'k4ush/neuralyzer' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
+        with:
+          node-version: 24
+      - run: npm test
+      - name: Check the exact public package contents
+        run: |
+          npm pack --dry-run --ignore-scripts --json | node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import { readFileSync } from "node:fs";
+            const [pkg] = JSON.parse(readFileSync(0, "utf8"));
+            assert.equal(pkg.name, "@pi-kaush/pi-neuralyzer");
+            assert.deepEqual(pkg.files.map(f => f.path).sort(),
+              ["LICENSE", "README.md", "package.json", "pi/neuralyzer.ts"]);
+          '
+
+  publish:
+    needs: check
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Publish a unique patch without committing a version bump
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
+          const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+          const response = await fetch('https://registry.npmjs.org/@pi-kaush%2fpi-neuralyzer/latest');
+          if (response.status === 404) {
+            console.error('::notice::Waiting for initial npm publication and trusted publisher setup.');
+            process.exit(0);
+          }
+          if (!response.ok) throw new Error('Registry check failed: ' + response.status);
+          const latest = (await response.json()).version;
+          const [major, minor] = pkg.version.split('.');
+          const next = [major, minor, process.env.GITHUB_RUN_NUMBER].join('.');
+          if (!/^\d+\.\d+\.\d+$/.test(latest)) throw new Error('Unexpected npm version');
+          if (next.localeCompare(latest, 'en', { numeric: true }) > 0) console.log(next);
+          else console.error('::notice::Already published or superseded: ' + next);
+          JS
+          )
+          if [[ -z "$version" ]]; then exit 0; fi
+          npm version "$version" --no-git-tag-version --ignore-scripts
+          npm publish --ignore-scripts --access public --provenance
