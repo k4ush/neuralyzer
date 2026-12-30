@@ -144,7 +144,7 @@ test('turning on checks health with GET, with no default shortcut', async t => {
 test('footer distinguishes active, blocked and unloaded states', async t => {
   const f = fixture(t);
   await turnOn(f);
-  assert.equal(f.statuses.at(-1).text, '🔒 Neuralyzer: On');
+  assert.equal(f.statuses.at(-1).text, '🛡️ Neuralyzer: On');
   f.failFetch();
   await f.request();
   assert.equal(f.statuses.at(-1).text, '⛔ Neuralyzer: Blocked');

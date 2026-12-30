@@ -199,7 +199,7 @@ function configureNeuralyzer(pi: ExtensionAPI) {
   let locked = false;
   let choosing = false;
   let closed = false;
-  const icons = { Checking: "…", On: "🔒", Off: "🔓", Unavailable: "⚠️", Blocked: "⛔" };
+  const icons = { Checking: "…", On: "🛡️", Off: "🔓", Unavailable: "⚠️", Blocked: "⛔" };
   let state: keyof typeof icons = "Checking";
 
   function status(ctx: ExtensionContext, next: typeof state) {
