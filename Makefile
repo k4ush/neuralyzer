@@ -1,10 +1,10 @@
-.PHONY: install start test smoke
+.PHONY: install start stop status test smoke
 
 install:
 	$(MAKE) -C native build
 
-start:
-	@NEURALYZER_SERVE=1 .local/detect .local/privacy-filter-nemotron-q8.gguf
+start stop status:
+	@sh native/service.sh $@
 
 test:
 	$(MAKE) -C native test

@@ -4,18 +4,80 @@
 #include <httplib.h>
 #include <json.hpp>
 
-#include <chrono>
-#include <condition_variable>
+#include <atomic>
+#include <functional>
+#include <cstdlib>
+#include <launch.h>
+#include <netinet/in.h>
+#include <unistd.h>
 #include <mutex>
 #include <optional>
 #include <set>
 #include <string>
-#include <thread>
 
 namespace {
 using json = nlohmann::json;
 constexpr size_t body_limit = 400000;
 constexpr size_t text_limit = 32000;
+
+// Only the accept loop calls enqueue and on_idle. Don't unload while a
+// request is queued or running, or while any session still owns mappings.
+class IdlePool final : public httplib::TaskQueue {
+    httplib::ThreadPool workers{4, 64};
+    std::atomic<unsigned> pending{0};
+    std::function<void(bool)> maintain;
+public:
+    explicit IdlePool(std::function<void(bool)> callback) : maintain(std::move(callback)) {}
+    bool enqueue(std::function<void()> task) override {
+        // Expire mappings even if incoming connections never finish parsing.
+        maintain(false);
+        ++pending;
+        if (workers.enqueue([this, task = std::move(task)] {
+            task();
+            --pending;
+        })) return true;
+        --pending;
+        return false;
+    }
+    void on_idle() override { maintain(pending == 0); }
+    void shutdown() override { workers.shutdown(); }
+};
+
+class LocalServer final : public httplib::Server {
+public:
+    bool prepare(std::mutex &model_mutex) {
+        const bool managed = std::getenv("NEURALYZER_LAUNCHD") != nullptr;
+        set_idle_interval(30);
+        new_task_queue = [this, managed, &model_mutex] {
+            return new IdlePool([this, managed, &model_mutex](bool idle) {
+                std::lock_guard<std::mutex> lock(model_mutex);
+                // Server::stop calls shutdown, which would also disable launchd's
+                // copy of the listening socket. Close only our descriptor.
+                if (!expire_sessions() && managed && idle) close(svr_sock_.exchange(INVALID_SOCKET));
+            });
+        };
+        if (!managed) return bind_to_port("127.0.0.1", 8787);
+
+        int *fds = nullptr;
+        size_t count = 0;
+        if (launch_activate_socket("HTTP", &fds, &count) != 0) return false;
+        int fd = count == 1 ? fds[0] : -1;
+        if (count != 1) for (size_t i = 0; i < count; ++i) close(fds[i]);
+        std::free(fds);
+        if (fd < 0) return false;
+
+        sockaddr_in addr{};
+        socklen_t length = sizeof(addr);
+        if (getsockname(fd, reinterpret_cast<sockaddr *>(&addr), &length) ||
+            addr.sin_family != AF_INET || addr.sin_addr.s_addr != htonl(INADDR_LOOPBACK) ||
+            addr.sin_port != htons(8787)) {
+            close(fd);
+            return false;
+        }
+        svr_sock_ = fd;
+        return true;
+    }
+};
 
 void fail(httplib::Response &res, int status = 400) {
     res.status = status;
@@ -130,7 +192,7 @@ void chat_reply(httplib::Response &res, const std::string &text, bool stream) {
 extern "C" int neuralyzer_http_serve(pf_ctx *model) {
     if (!model) return 1;
     try {
-        httplib::Server server;
+        LocalServer server;
         std::mutex model_mutex;
         server.set_default_headers({{"Cache-Control", "no-store"}});
         server.set_payload_max_length(body_limit);
@@ -200,22 +262,6 @@ extern "C" int neuralyzer_http_serve(pf_ctx *model) {
             } catch (const SessionMissing &) { fail(res, 404); }
               catch (...) { fail(res, 500); }
         });
-        if (!server.bind_to_port("127.0.0.1", 8787)) return 1;
-        std::mutex timer_mutex;
-        std::condition_variable timer_cv;
-        bool stopped = false;
-        std::thread timer([&] {
-            std::unique_lock<std::mutex> lock(timer_mutex);
-            while (!timer_cv.wait_for(lock, std::chrono::minutes(1), [&] { return stopped; })) {
-                std::lock_guard<std::mutex> model_lock(model_mutex);
-                try { expire_sessions(); } catch (...) { /* Retry on the next tick. */ }
-            }
-        });
-        bool ok = false;
-        try { ok = server.listen_after_bind(); } catch (...) { }
-        { std::lock_guard<std::mutex> lock(timer_mutex); stopped = true; }
-        timer_cv.notify_one();
-        timer.join();
-        return ok ? 0 : 1;
+        return server.prepare(model_mutex) && server.listen_after_bind() ? 0 : 1;
     } catch (...) { return 1; }
 }

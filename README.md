@@ -13,7 +13,19 @@ make install
 make start
 ```
 
-Install downloads and checks the model (about 1.64 GB), build tools and dependencies under `.local/`. Start runs offline at `http://127.0.0.1:8787`. Use Ctrl-C to stop. In another terminal:
+Install downloads and checks the model (about 1.64 GB), build tools and dependencies under `.local/`. Run `make start` once per Mac login. It registers an on-demand service with macOS `launchd` at `http://127.0.0.1:8787`. You can close the terminal.
+
+| Command | What it does |
+| --- | --- |
+| `make start` | Listen on localhost until logout, without loading the model. |
+| `make status` | Report `waiting` (ready for a request), `running` with a health check, or `stopped`. |
+| `make stop` | Stop listening, forget mappings and remove this checkout's login registration if enabled. |
+
+For automatic startup at future logins, use `make start LOGIN=1` instead. This links a per-user LaunchAgent to this checkout. Run `make stop` before moving the checkout, rebuilding or changing devices.
+
+The first local request, including a health check from Pi, loads the model. With no open sessions, the worker exits after about 30 seconds without requests. An open session keeps its mappings until it closes or expires. The next connection starts a new worker, even after a crash, but lost mappings cannot be recovered.
+
+Try it from the same terminal:
 
 ```fish
 curl -s http://127.0.0.1:8787/scrub --json '{"text":"Email jane@example.org"}'
@@ -56,7 +68,7 @@ Review the output. To use a stronger model, copy **only the scrubbed text into a
 
 ### Use the optional Pi extension instead
 
-The npm package contains only the Pi extension. Install and start the local server separately using the steps above. Once the package is published, install it in Pi:
+The npm package contains only the Pi extension. Register the local service with `make start` as above, then install the extension in Pi:
 
 ```fish
 pi install npm:@pi-kaush/pi-neuralyzer
@@ -125,6 +137,8 @@ Patterns supplement the model for common email addresses, US phone and Social Se
 ## Tests
 
 With Node 22.18+ and the installed dependencies, run `make test`. With the server running, use `make smoke` for the HTTP and Pi adapter checks. Tests use invented data. See [native experiments](native/README.md) for the raw line filter and benchmark.
+
+To test macOS activation, run `node tests/activation.mjs` just after `make start` with no other clients. It checks session retention, idle shutdown and reactivation in about a minute.
 
 ## Publishing the Pi extension
 

@@ -106,11 +106,12 @@ std::string replace(Session &session, const std::string &text, std::vector<Span>
 }
 }
 
-void expire_sessions(Clock::time_point now) {
+bool expire_sessions(Clock::time_point now) {
     for (auto it = sessions.begin(); it != sessions.end();) {
         if (now - it->second.touched >= idle_limit) it = sessions.erase(it);
         else ++it;
     }
+    return !sessions.empty();
 }
 
 std::string create_session() {

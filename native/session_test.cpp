@@ -60,9 +60,9 @@ int main() {
     rejects<SessionMissing>([&] { drop_session(id); });
     drop_session(other);
     auto idle = create_session();
-    expire_sessions(std::chrono::steady_clock::now() + std::chrono::minutes(29));
+    assert(expire_sessions(std::chrono::steady_clock::now() + std::chrono::minutes(29)));
     assert(restore_text("ok", idle) == "ok");
-    expire_sessions(std::chrono::steady_clock::now() + std::chrono::minutes(30));
+    assert(!expire_sessions(std::chrono::steady_clock::now() + std::chrono::minutes(30)));
     rejects<SessionMissing>([&] { restore_text("expired", idle); });
     std::vector<std::string> ids;
     for (int i = 0; i < 128; ++i) ids.push_back(create_session());

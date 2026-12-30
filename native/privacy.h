@@ -19,4 +19,5 @@ std::string create_session();
 void drop_session(const std::string& id);
 std::string scrub_text(pf_ctx*, const std::string& text, const std::optional<std::string>& id);
 std::string restore_text(const std::string& text, const std::string& id);
-void expire_sessions(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
+// Returns whether any live session still needs its mapping table.
+bool expire_sessions(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
