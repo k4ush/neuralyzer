@@ -7,7 +7,7 @@ import neuralyzer from './neuralyzer.ts';
 function fixture(t, { locked = false, shortcut, ready = true } = {}) {
   const local = resolve('.local');
   mkdirSync(local, { recursive: true });
-  const agentDir = mkdtempSync(join(local, 'privacy-test-'));
+  const agentDir = mkdtempSync(join(local, 'neuralyzer-test-'));
   if (shortcut) writeFileSync(join(agentDir, 'neuralyzer.json'), JSON.stringify({ shortcut }));
   const previousDir = process.env.PI_CODING_AGENT_DIR;
   const previousFetch = globalThis.fetch;
@@ -31,7 +31,7 @@ function fixture(t, { locked = false, shortcut, ready = true } = {}) {
   const pi = {
     on(name, handler) { handlers[name] = handler; },
     registerFlag(name, options) { flags[name] = options; },
-    getFlag(name) { return name === 'privacy' && locked; },
+    getFlag(name) { return name === 'neuralyzer' && locked; },
     registerCommand(name, options) { commands[name] = options; },
     registerShortcut(key, options) { shortcuts[key] = options; },
   };
@@ -50,7 +50,7 @@ function fixture(t, { locked = false, shortcut, ready = true } = {}) {
   return {
     flags, commands, shortcuts, statuses, calls, ctx,
     start: () => handlers.session_start({}, ctx),
-    command: () => commands.privacy.handler('', ctx),
+    command: () => commands.neuralyzer.handler('', ctx),
     request: () => handlers.before_provider_request({ payload: { model: 'm', messages: [{ role: 'user', content: 'synthetic' }] } }, ctx),
     choose(value) { selection = value; },
     confirm(value) { confirmation = value; },
@@ -64,13 +64,13 @@ function fixture(t, { locked = false, shortcut, ready = true } = {}) {
 function status(f, state) {
   const last = f.statuses.at(-1);
   assert.equal(last?.key, 'neuralyzer');
-  assert.match(last.text, /privacy/i);
+  assert.match(last.text, /neuralyzer/i);
   assert.match(last.text, new RegExp(state, 'i'));
 }
 
 test('starts on, checks health with GET, and has no default shortcut', async t => {
   const f = fixture(t);
-  assert.equal(f.flags.privacy.type, 'boolean');
+  assert.equal(f.flags.neuralyzer.type, 'boolean');
   assert.deepEqual(Object.keys(f.shortcuts), []);
   await f.start();
   const health = f.calls.find(call => call.url.endsWith('/health'));
@@ -119,7 +119,7 @@ test('turning off requires confirmation, bypasses requests, and can be turned on
   assert.equal(f.aborted, true);
 });
 
-test('canceling the selection leaves privacy on', async t => {
+test('canceling the selection leaves Neuralyzer on', async t => {
   const f = fixture(t);
   await f.start();
   f.choose(undefined);
@@ -131,7 +131,7 @@ test('canceling the selection leaves privacy on', async t => {
   assert.equal(f.aborted, true);
 });
 
-test('--privacy locks protection on even if disabling is confirmed', async t => {
+test('--neuralyzer locks protection on even if disabling is confirmed', async t => {
   const f = fixture(t, { locked: true });
   await f.start();
   status(f, 'locked');
@@ -144,7 +144,7 @@ test('--privacy locks protection on even if disabling is confirmed', async t => 
   assert.equal(f.aborted, true);
 });
 
-test('/privacy only opens in an idle TUI with no pending messages', async t => {
+test('/neuralyzer only opens in an idle TUI with no pending messages', async t => {
   for (const [name, override] of [
     ['no UI', { hasUI: false }],
     ['non-TUI', { mode: 'rpc' }],

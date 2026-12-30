@@ -63,12 +63,12 @@ pi install ./pi/neuralyzer.ts
 pi
 ```
 
-Pi loads the extension from this checkout, so keep it in place. Privacy starts **on** in each session. In the terminal, run `/privacy` while Pi is idle to switch it on or off. Turning it off requires confirmation: your next request may include original text from earlier turns. Turning it back on scrubs subsequent requests but cannot undo earlier disclosures.
+Pi loads the extension from this checkout, so keep it in place. Neuralyzer starts **on** in each session. In the terminal, run `/neuralyzer` while Pi is idle to switch it on or off. Turning it off requires confirmation: your next request may include original text from earlier turns. Turning it back on scrubs subsequent requests but cannot undo earlier disclosures.
 
 For a sensitive session, start Pi with the extension installed and run:
 
 ```fish
-pi --privacy
+pi --neuralyzer
 ```
 
 This locks scrubbing on for the run. To turn it off, quit and start Pi without the flag. The flag requires the extension, not a provider key. It does **not** isolate Pi or restrict other extensions.
