@@ -81,6 +81,14 @@ int main() {
     emit = emissions({{}, {}, {{"S-date", 0.27}}, {{"S-date", 0.42}}, {}, {}});
     assert(model_spans(table, emit, title_offsets, 6, title).empty());
 
+    // A lone term such as a JSON key has no context: only the best path counts.
+    const std::string key = "path";
+    const int32_t key_offsets[] = {0, 4};
+    emit = emissions({{{"S-company_name", 0.35}, {"S-date", 0.2}}});
+    assert(model_spans(table, emit, key_offsets, 1, key).empty());
+    emit = emissions({{{"S-first_name", 0.4}}});
+    assert(model_spans(table, emit, key_offsets, 1, key).empty());
+
     // Capitalized words after a name join it; common capitalized words don't.
     assert(refined("Call John Example tomorrow", {{5, 9, "PERSON"}}) == V{"PERSON:John Example"});
     assert(refined("Send to Maria Garcia-Lopez", {{8, 13, "PERSON"}}) == V{"PERSON:Maria Garcia-Lopez"});

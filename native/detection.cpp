@@ -255,6 +255,12 @@ std::vector<Span> model_spans(const pf::ner::label_table& table, const std::vect
     for (const auto& span : pf::ner::assemble_spans(table, path, emit, classes))
         add(static_cast<size_t>(span.tok_begin), static_cast<size_t>(span.tok_end), span.cat);
 
+    // A lone term (a model ID, a JSON key) gives the model no context, and its
+    // leanings there are noise. Keep only its best path.
+    size_t words = 0;
+    for (size_t i = 0; i < text.size(); ++i) words += !space(text[i]) && (i == 0 || space(text[i - 1]));
+    if (words < 2) return spans;
+
     // The best path drops tokens the model only leans towards, such as a surname
     // after "and". Recover tokens whose name or entity probability is high enough.
     std::vector<double> mass(table.categories.size());
