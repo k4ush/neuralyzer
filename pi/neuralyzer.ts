@@ -251,7 +251,7 @@ function latestUserPrompt(ctx: ExtensionContext): { id: string; text: string } |
 }
 
 // Resumed sessions: rebuild the marks from the entries that point at prompts.
-function restoreMarks(ctx: ExtensionContext) {
+function rebuildMarks(ctx: ExtensionContext) {
   promptMarks.masked.clear();
   promptMarks.expanded.clear();
   const branch = ctx.sessionManager.getBranch() as unknown as Branch;
@@ -471,7 +471,7 @@ function configureNeuralyzer(pi: ExtensionAPI, hostVersion: () => Promise<string
   });
 
   pi.on("session_start", async (event, ctx) => {
-    try { restoreMarks(ctx); } catch { /* Marks are display only. */ }
+    try { rebuildMarks(ctx); } catch { /* Marks are display only. */ }
     const locked = pi.getFlag("neuralyzer") === true;
     const version = await hostVersion();
     if (protection.kind === "closed") return;
