@@ -435,6 +435,7 @@ function configureNeuralyzer(pi: ExtensionAPI, hostVersion: () => Promise<string
     try { restoreMarks(ctx); } catch { /* Marks are display only. */ }
     locked = pi.getFlag("neuralyzer") === true;
     const version = await hostVersion();
+    if (closed) return;
     unsupported = supportedPi(version) ? undefined :
       `Neuralyzer needs Pi ${MINIMUM_PI.join(".")} or later (found ${version ?? "unknown"}).`;
     if (unsupported && locked) {
