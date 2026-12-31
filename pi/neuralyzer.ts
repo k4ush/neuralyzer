@@ -370,16 +370,34 @@ function supportedPi(version: string | undefined): boolean {
   return true;
 }
 
+type Health = "Checking" | "On" | "Unavailable" | "Blocked";
+type ProtectionState =
+  | { kind: "init"; health: Health }
+  | { kind: "off"; unsupported?: string }
+  | { kind: "active"; locked: boolean; health: Health }
+  | { kind: "unsupported-locked"; message: string }
+  | { kind: "closed" };
+
+const icons = { Checking: "…", On: "🛡️", Off: "🚫", Unavailable: "⚠️", Blocked: "⛔" };
+
+const isLocked = (state: ProtectionState) =>
+  (state.kind === "active" && state.locked) || state.kind === "unsupported-locked";
+const isEnabled = (state: ProtectionState) =>
+  state.kind === "init" || state.kind === "active" || state.kind === "unsupported-locked";
+const unsupportedMessage = (state: ProtectionState) =>
+  state.kind === "unsupported-locked" ? state.message : state.kind === "off" ? state.unsupported : undefined;
+const displayState = (state: ProtectionState): keyof typeof icons =>
+  state.kind === "init" || state.kind === "active" ? state.health :
+  state.kind === "unsupported-locked" ? "Blocked" : "Off";
+const withHealth = (state: ProtectionState, health: Health): ProtectionState =>
+  state.kind === "active" || state.kind === "init" ? { ...state, health } : state;
+
 function configureNeuralyzer(pi: ExtensionAPI, hostVersion: () => Promise<string | undefined>) {
   const visibility = process.env.NEURALYZER_STATUS;
   // Until Pi supplies launch flags, never let a request bypass scrubbing.
-  let enabled = true;
-  let locked = false;
+  let protection: ProtectionState = { kind: "init", health: "Checking" };
   let choosing = false;
-  let closed = false;
   let owner: Owner | undefined;
-  // Unknown until session_start. Before then every request is scrubbed.
-  let unsupported: string | undefined;
 
   function publish(ctx: ExtensionContext, mode: Owner["mode"], reason?: string) {
     const manager = ctx.sessionManager;
@@ -397,21 +415,25 @@ function configureNeuralyzer(pi: ExtensionAPI, hostVersion: () => Promise<string
     const endedOff = mode === "closed" && previous?.mode === "off" && previous.id === owner.id;
     previous?.revoke(endedOff ? reason : undefined);
   }
-  const icons = { Checking: "…", On: "🛡️", Off: "🚫", Unavailable: "⚠️", Blocked: "⛔" };
-  let state: keyof typeof icons = "Checking";
 
-  function status(ctx: ExtensionContext, next: typeof state) {
-    state = next;
+  function renderStatus(ctx: ExtensionContext) {
     // A stale UI must never cause a request hook to throw and send the original.
     try {
-      if (closed || ctx.mode !== "tui") return;
-      const hidden = visibility === "none" || (state === "Off" && visibility !== "all");
-      const icon = locked && state === "On" ? "🔒" : icons[state];
-      const label = state === "Off" ? icons.Off :
-        `${icon} Neuralyzer: ${state}${locked ? " · Locked" : ""}`;
+      if (protection.kind === "closed" || ctx.mode !== "tui") return;
+      const shown = displayState(protection);
+      const locked = isLocked(protection);
+      const hidden = visibility === "none" || (shown === "Off" && visibility !== "all");
+      const icon = locked && shown === "On" ? "🔒" : icons[shown];
+      const label = shown === "Off" ? icons.Off :
+        `${icon} Neuralyzer: ${shown}${locked ? " · Locked" : ""}`;
       // The minimal footer puts priority statuses on its first line.
       ctx.ui.setStatus("priority:neuralyzer", hidden ? undefined : label);
     } catch { /* Session was replaced. */ }
+  }
+
+  function status(ctx: ExtensionContext, next: Health) {
+    protection = withHealth(protection, next);
+    renderStatus(ctx);
   }
 
   async function check(ctx: ExtensionContext) {
@@ -435,56 +457,60 @@ function configureNeuralyzer(pi: ExtensionAPI, hostVersion: () => Promise<string
 
   pi.on("session_start", async (event, ctx) => {
     try { restoreMarks(ctx); } catch { /* Marks are display only. */ }
-    locked = pi.getFlag("neuralyzer") === true;
+    const locked = pi.getFlag("neuralyzer") === true;
     const version = await hostVersion();
-    if (closed) return;
-    unsupported = supportedPi(version) ? undefined :
+    if (protection.kind === "closed") return;
+    const unsupported = supportedPi(version) ? undefined :
       `Neuralyzer needs Pi ${MINIMUM_PI.join(".")} or later (found ${version ?? "unknown"}).`;
     if (unsupported && locked) {
       // Keep the lock so the request hook blocks every turn instead of sending raw text.
-      enabled = true;
+      protection = { kind: "unsupported-locked", message: unsupported };
       enabledOnReload.delete(ctx.sessionManager);
       publish(ctx, "unsupported");
-      status(ctx, "Blocked");
+      renderStatus(ctx);
       try { ctx.ui.notify(`${unsupported} Requests are blocked for this run.`, "error"); } catch { /* No UI. */ }
       return;
     }
     const wasEnabled = event.reason === "reload" &&
       enabledOnReload.get(ctx.sessionManager) === ctx.sessionManager.getSessionId();
     enabledOnReload.delete(ctx.sessionManager);
-    enabled = locked || (wasEnabled && !unsupported);
-    publish(ctx, locked ? "locked" : enabled ? "on" : "off");
-    if (!enabled) status(ctx, "Off");
+    const active = locked || (wasEnabled && !unsupported);
+    protection = active ? { kind: "active", locked, health: "Checking" } : { kind: "off", unsupported };
+    publish(ctx, locked ? "locked" : active ? "on" : "off");
+    if (!active) renderStatus(ctx);
     else if (ctx.mode === "tui") await check(ctx);
   });
 
   async function choose(ctx: ExtensionContext) {
-    if (closed || choosing || ctx.mode !== "tui" || !ctx.hasUI) return;
-    const idle = () => !closed && ctx.isIdle() && !ctx.hasPendingMessages();
+    if (protection.kind === "closed" || choosing || ctx.mode !== "tui" || !ctx.hasUI) return;
+    const idle = () => protection.kind !== "closed" && ctx.isIdle() && !ctx.hasPendingMessages();
     if (!idle()) {
       ctx.ui.notify("Wait until Pi is idle to change Neuralyzer settings.", "warning");
       return;
     }
-    if (locked) {
-      ctx.ui.notify(unsupported ? `${unsupported} Requests are blocked for this run.` :
-        `Neuralyzer: ${state}. --neuralyzer keeps Neuralyzer on for this run.`, unsupported ? "error" : "info");
+    if (protection.kind === "unsupported-locked") {
+      ctx.ui.notify(`${protection.message} Requests are blocked for this run.`, "error");
+      return;
+    }
+    if (protection.kind === "active" && protection.locked) {
+      ctx.ui.notify(`Neuralyzer: ${protection.health}. --neuralyzer keeps Neuralyzer on for this run.`, "info");
       return;
     }
     choosing = true;
     try {
-      const selection = await ctx.ui.select(`Neuralyzer: ${state}`, enabled ? ["On", "Off"] : ["Off", "On"]);
-      if (!idle() || locked) return;
-      if (selection === "Off" && enabled) {
+      const selection = await ctx.ui.select(`Neuralyzer: ${displayState(protection)}`, isEnabled(protection) ? ["On", "Off"] : ["Off", "On"]);
+      if (!idle() || isLocked(protection)) return;
+      if (selection === "Off" && isEnabled(protection)) {
         const confirmed = await ctx.ui.confirm("Turn Neuralyzer off for this session?",
           "Your provider may receive original messages, restored names and tool results from earlier turns.");
-        if (!confirmed || !idle() || locked) return;
-        enabled = false;
+        if (!confirmed || !idle() || isLocked(protection)) return;
+        protection = { kind: "off" };
         publish(ctx, "off");
-        status(ctx, "Off");
-      } else if (selection === "On" && unsupported) {
-        ctx.ui.notify(`${unsupported} Neuralyzer stays off.`, "error");
+        renderStatus(ctx);
+      } else if (selection === "On" && protection.kind === "off" && protection.unsupported) {
+        ctx.ui.notify(`${protection.unsupported} Neuralyzer stays off.`, "error");
       } else if (selection === "On") {
-        enabled = true;
+        protection = { kind: "active", locked: false, health: "Checking" };
         publish(ctx, "on");
         await check(ctx);
       }
@@ -508,12 +534,13 @@ function configureNeuralyzer(pi: ExtensionAPI, hostVersion: () => Promise<string
     }
   }
   return {
-    enabled: () => enabled,
-    closed: () => closed,
-    unsupported: () => unsupported,
+    enabled: () => isEnabled(protection),
+    isOff: () => protection.kind === "off",
+    closed: () => protection.kind === "closed",
+    unsupported: () => unsupportedMessage(protection),
     status,
     close(ctx: ExtensionContext, reason: string) {
-      closed = true;
+      protection = { kind: "closed" };
       if (owner) publish(ctx, "closed", reason);
     },
   };
@@ -545,7 +572,7 @@ export const createNeuralyzer = (hostVersion: () => Promise<string | undefined>)
   }
 
   pi.on("before_provider_request", async (event, ctx) => {
-    if (!controls.enabled() && !controls.closed()) return;
+    if (controls.isOff()) return;
     try {
       if (controls.unsupported()) throw Error("Unsupported Pi");
       // The local provider already scrubs; combining both paths would mask twice.
