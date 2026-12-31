@@ -133,6 +133,31 @@ test('allows the exact text limit', async () => {
   });
 });
 
+test('passes exempted protocol fields through unscrubbed and rejects invalid values', async () => {
+  const fields = ['model', 'prompt_cache_key', 'prompt_cache_retention', 'reasoning_effort'];
+  await withFixture((url, options) => {
+    if (url.endsWith('/scrub')) throw Error('unexpected scrub call');
+    return fakeFetch(url, options);
+  }, async f => {
+    const values = Object.fromEntries(fields.map(key => [key, `PRIVATE-${key}`]));
+    const result = await f.run({ ...values, messages: [] });
+    for (const key of fields) assert.equal(result[key], values[key]);
+    assert.equal(f.aborted(), false);
+    const maxValues = Object.fromEntries(fields.map(key => [key, 'x'.repeat(200)]));
+    const atLimit = await f.run({ ...maxValues, messages: [] });
+    for (const key of fields) assert.equal(atLimit[key], maxValues[key]);
+    assert.equal(f.aborted(), false);
+  });
+  for (const key of fields) {
+    for (const bad of [42, 'x'.repeat(201)]) {
+      await withFixture(fakeFetch, async f => {
+        assert.deepEqual(await f.run({ model: 'm', messages: [], [key]: bad }), {});
+        assert.equal(f.aborted(), true);
+      });
+    }
+  }
+});
+
 test('fails closed on network errors, HTTP errors, redirects and malformed responses', async () => {
   const cases = [
     () => { throw Error('network'); },
