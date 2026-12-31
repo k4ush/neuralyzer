@@ -411,8 +411,13 @@ function configureNeuralyzer(pi: ExtensionAPI, hostVersion: () => Promise<string
   const visibility = process.env.NEURALYZER_STATUS;
   // Until Pi supplies launch flags, never let a request bypass scrubbing.
   let protection: ProtectionState = { kind: "init", health: "Checking" };
+  let statusGeneration = 0;
   let choosing = false;
   let owner: Owner | undefined;
+  const setProtection = (next: ProtectionState) => {
+    statusGeneration++;
+    protection = next;
+  };
 
   function publish(ctx: ExtensionContext, mode: Owner["mode"], reason?: string) {
     const manager = ctx.sessionManager;
@@ -447,21 +452,22 @@ function configureNeuralyzer(pi: ExtensionAPI, hostVersion: () => Promise<string
   }
 
   function status(ctx: ExtensionContext, next: Health) {
-    protection = withHealth(protection, next);
+    setProtection(withHealth(protection, next));
     renderStatus(ctx);
   }
 
   async function check(ctx: ExtensionContext) {
     status(ctx, "Checking");
+    const generation = statusGeneration;
     try {
       const response = await fetch(`${SERVICE_URL}/health`, {
         // The first connection can include launchd activation and loading the model.
         redirect: "error", signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
       if (!response.ok || response.redirected || (await response.json()).ready !== true) throw Error();
-      status(ctx, "On");
+      if (statusGeneration === generation) status(ctx, "On");
     } catch {
-      status(ctx, "Unavailable");
+      if (statusGeneration === generation) status(ctx, "Unavailable");
     }
   }
 
@@ -479,7 +485,7 @@ function configureNeuralyzer(pi: ExtensionAPI, hostVersion: () => Promise<string
       `Neuralyzer needs Pi ${MINIMUM_PI.join(".")} or later (found ${version ?? "unknown"}).`;
     if (unsupported && locked) {
       // Keep the lock so the request hook blocks every turn instead of sending raw text.
-      protection = { kind: "unsupported-locked", message: unsupported };
+      setProtection({ kind: "unsupported-locked", message: unsupported });
       enabledOnReload.delete(ctx.sessionManager);
       publish(ctx, "unsupported");
       renderStatus(ctx);
@@ -490,7 +496,7 @@ function configureNeuralyzer(pi: ExtensionAPI, hostVersion: () => Promise<string
       enabledOnReload.get(ctx.sessionManager) === ctx.sessionManager.getSessionId();
     enabledOnReload.delete(ctx.sessionManager);
     const active = locked || (wasEnabled && !unsupported);
-    protection = active ? { kind: "active", locked, health: "Checking" } : { kind: "off", unsupported };
+    setProtection(active ? { kind: "active", locked, health: "Checking" } : { kind: "off", unsupported });
     publish(ctx, locked ? "locked" : active ? "on" : "off");
     if (!active) renderStatus(ctx);
     else if (ctx.mode === "tui") await check(ctx);
@@ -519,13 +525,13 @@ function configureNeuralyzer(pi: ExtensionAPI, hostVersion: () => Promise<string
         const confirmed = await ctx.ui.confirm("Turn Neuralyzer off for this session?",
           "Your provider may receive original messages, restored names and tool results from earlier turns.");
         if (!confirmed || !idle() || isLocked(protection) || !isEnabled(protection)) return;
-        protection = { kind: "off" };
+        setProtection({ kind: "off" });
         publish(ctx, "off");
         renderStatus(ctx);
       } else if (selection === "On" && protection.kind === "off" && protection.unsupported) {
         ctx.ui.notify(`${protection.unsupported} Neuralyzer stays off.`, "error");
       } else if (selection === "On") {
-        protection = { kind: "active", locked: false, health: "Checking" };
+        setProtection({ kind: "active", locked: false, health: "Checking" });
         publish(ctx, "on");
         await check(ctx);
       }
@@ -555,7 +561,7 @@ function configureNeuralyzer(pi: ExtensionAPI, hostVersion: () => Promise<string
     unsupported: () => unsupportedMessage(protection),
     status,
     close(ctx: ExtensionContext, reason: string) {
-      protection = { kind: "closed" };
+      setProtection({ kind: "closed" });
       if (owner) publish(ctx, "closed", reason);
     },
   };

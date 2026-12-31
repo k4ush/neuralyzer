@@ -421,3 +421,185 @@ test('/neuralyzer preserves unsupported state if session_start resolves during O
   assert.equal(f.calls.filter(call => call.url.endsWith('/health')).length, 0);
   assert.equal(await f.request(), undefined);
 });
+
+function deferred() {
+  let resolve, reject;
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
+test('stale /health probe does not overwrite concurrent status changes or re-render Off', async t => {
+  const cases = [
+    {
+      name: 'Blocked kept when passing /health fetch resolves late',
+      expected: '⛔ Neuralyzer: Blocked',
+      run: async (f, d, jsonD, healthStarted) => {
+        await f.start();
+        f.choose('On');
+        const pending = f.command();
+        await healthStarted.promise;
+        f.failFetch();
+        await f.request();
+        assert.equal(f.statuses.at(-1)?.text, '⛔ Neuralyzer: Blocked');
+        const before = f.statuses.length;
+        d.resolve(Response.json({ ready: true }));
+        await pending;
+        return before;
+      },
+    },
+    {
+      name: 'Blocked kept when failing /health fetch rejects late',
+      expected: '⛔ Neuralyzer: Blocked',
+      run: async (f, d, jsonD, healthStarted) => {
+        await f.start();
+        f.choose('On');
+        const pending = f.command();
+        await healthStarted.promise;
+        f.failFetch();
+        await f.request();
+        assert.equal(f.statuses.at(-1)?.text, '⛔ Neuralyzer: Blocked');
+        const before = f.statuses.length;
+        d.reject(new Error('late health failure'));
+        await pending;
+        return before;
+      },
+    },
+    {
+      name: 'Blocked kept when passing response.json() resolves late',
+      expected: '⛔ Neuralyzer: Blocked',
+      run: async (f, d, jsonD, healthStarted, jsonStarted) => {
+        await f.start();
+        f.choose('On');
+        const pending = f.command();
+        await healthStarted.promise;
+        d.resolve({ ok: true, redirected: false, json: () => { jsonStarted.resolve(); return jsonD.promise; } });
+        await jsonStarted.promise;
+        f.failFetch();
+        await f.request();
+        assert.equal(f.statuses.at(-1)?.text, '⛔ Neuralyzer: Blocked');
+        const before = f.statuses.length;
+        jsonD.resolve({ ready: true });
+        await pending;
+        return before;
+      },
+    },
+    {
+      name: 'On from request kept when stale /health fetch rejects late',
+      succeedRequests: true,
+      expected: '🛡️ Neuralyzer: On',
+      run: async (f, d, jsonD, healthStarted) => {
+        await f.start();
+        f.choose('On');
+        const pending = f.command();
+        await healthStarted.promise;
+        await f.request();
+        assert.equal(f.statuses.at(-1)?.text, '🛡️ Neuralyzer: On');
+        const before = f.statuses.length;
+        d.reject(new Error('late health failure'));
+        await pending;
+        return before;
+      },
+    },
+    {
+      name: 'reload -> Off -> On keeps newer On over stale failing /health',
+      secondHealth: Response.json({ ready: true }),
+      expected: '🛡️ Neuralyzer: On',
+      run: async (f, d, jsonD, healthStarted) => {
+        await f.start();
+        f.choose('On');
+        await f.command();
+        // Reload starts an unlocked session_start check() that does not hold `choosing`.
+        await f.stop('reload');
+        neuralyzer(f.pi);
+        const first = f.start('reload');
+        await healthStarted.promise;
+        f.choose('Off');
+        f.confirm(true);
+        await f.command();
+        f.choose('On');
+        await f.command();
+        assert.equal(f.statuses.at(-1)?.text, '🛡️ Neuralyzer: On');
+        const before = f.statuses.length;
+        d.reject(new Error('stale failure'));
+        await first;
+        return before;
+      },
+    },
+    {
+      name: 'reload -> Off -> On keeps newer Unavailable over stale passing /health',
+      secondHealth: Response.json({ ready: false }),
+      expected: '⚠️ Neuralyzer: Unavailable',
+      run: async (f, d, jsonD, healthStarted) => {
+        await f.start();
+        f.choose('On');
+        await f.command();
+        await f.stop('reload');
+        neuralyzer(f.pi);
+        const first = f.start('reload');
+        await healthStarted.promise;
+        f.choose('Off');
+        f.confirm(true);
+        await f.command();
+        f.choose('On');
+        await f.command();
+        assert.equal(f.statuses.at(-1)?.text, '⚠️ Neuralyzer: Unavailable');
+        const before = f.statuses.length;
+        d.resolve(Response.json({ ready: true }));
+        await first;
+        return before;
+      },
+    },
+    {
+      name: 'reload -> Off stays hidden with no redundant setStatus call',
+      expected: undefined,
+      run: async (f, d, jsonD, healthStarted) => {
+        await f.start();
+        f.choose('On');
+        await f.command();
+        await f.stop('reload');
+        neuralyzer(f.pi);
+        const first = f.start('reload');
+        await healthStarted.promise;
+        f.choose('Off');
+        f.confirm(true);
+        await f.command();
+        const before = f.statuses.length;
+        d.resolve(Response.json({ ready: true }));
+        await first;
+        return before;
+      },
+    },
+  ];
+  for (const c of cases) await t.test(c.name, async t => {
+    const f = fixture(t);
+    const d = deferred();
+    const jsonD = deferred();
+    const healthStarted = deferred();
+    const jsonStarted = deferred();
+    let healthCount = 0;
+    const baseFetch = globalThis.fetch;
+    globalThis.fetch = async (url, options) => {
+      const target = String(url);
+      if (target.endsWith('/health')) {
+        healthCount++;
+        const staleIndex = c.name.startsWith('reload') ? 2 : 1;
+        if (healthCount < staleIndex) return Response.json({ ready: true });
+        if (healthCount === staleIndex) {
+          healthStarted.resolve();
+          return d.promise;
+        }
+        return c.secondHealth.clone();
+      }
+      if (c.succeedRequests && target.endsWith('/sessions')) {
+        return Response.json({ session: 'a'.repeat(64) });
+      }
+      if (c.succeedRequests && target.endsWith('/scrub')) {
+        return Response.json({ text: 'synthetic' });
+      }
+      return baseFetch(url, options);
+    };
+    const before = await c.run(f, d, jsonD, healthStarted, jsonStarted);
+    assert.equal(f.statuses.at(-1)?.text, c.expected);
+    assert.equal(f.statuses.length, before);
+  });
+});
