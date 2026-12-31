@@ -139,17 +139,23 @@ bool valid_headers(const httplib::Request &req) {
     return true;
 }
 
-bool chat_text(const json &body, std::string &text, bool &stream) {
-    if (body.contains("attachments")) return false;
+struct ChatInput {
+    std::string text;
+    bool stream;
+};
+
+std::optional<ChatInput> chat_text(const json &body) {
+    if (body.contains("attachments")) return std::nullopt;
     if (!body.contains("model") || body["model"] != "neuralyzer" ||
         !body.contains("messages") || !body["messages"].is_array() ||
         body["messages"].empty() ||
-        (body.contains("stream") && !body["stream"].is_boolean())) return false;
-    stream = body.value("stream", false);
+        (body.contains("stream") && !body["stream"].is_boolean())) return std::nullopt;
+    const bool stream = body.value("stream", false);
     const auto &last = body["messages"].back();
     if (!last.is_object() || !last.contains("role") || last["role"] != "user" ||
-        !last.contains("content") || last.contains("attachments")) return false;
+        !last.contains("content") || last.contains("attachments")) return std::nullopt;
     const auto &content = last["content"];
+    std::string text;
     if (content.is_string()) text = content.get<std::string>();
     else if (content.is_array()) {
         bool first = true;
@@ -157,13 +163,14 @@ bool chat_text(const json &body, std::string &text, bool &stream) {
             if (!part.is_object() || !part.contains("type") || part["type"] != "text" ||
                 !part.contains("text") || !part["text"].is_string() ||
                 part.contains("attachments") || part.contains("image_url") ||
-                part.contains("file") || part.contains("input_audio")) return false;
+                part.contains("file") || part.contains("input_audio")) return std::nullopt;
             if (!first) text += '\n';
             first = false;
             text += part["text"].get<std::string>();
         }
-    } else return false;
-    return valid_text(text);
+    } else return std::nullopt;
+    if (!valid_text(text)) return std::nullopt;
+    return ChatInput{std::move(text), stream};
 }
 
 void chat_reply(httplib::Response &res, const std::string &text, bool stream) {
@@ -220,9 +227,12 @@ extern "C" int neuralyzer_http_serve(pf_ctx *model) {
                     return;
                 }
                 std::string text;
-                bool stream = false;
+                std::optional<bool> stream;
                 if (req.path == "/v1/chat/completions") {
-                    if (!chat_text(body, text, stream)) { fail(res); return; }
+                    auto chat = chat_text(body);
+                    if (!chat) { fail(res); return; }
+                    text = std::move(chat->text);
+                    stream = chat->stream;
                 } else {
                     if (body.size() != 1 || !body.contains("text") || !body["text"].is_string()) { fail(res); return; }
                     text = body["text"].get<std::string>();
@@ -235,7 +245,7 @@ extern "C" int neuralyzer_http_serve(pf_ctx *model) {
                     auto detector = [model](const std::string &input) { return detect(model, input); };
                     result = req.path == "/restore" ? restore_text(text, *id) : scrub_text(detector, text, id);
                 }
-                if (req.path == "/v1/chat/completions") chat_reply(res, result, stream);
+                if (stream) chat_reply(res, result, *stream);
                 else reply(res, {{"text", result}});
             } catch (const SessionMissing &) { fail(res, 404); }
               catch (const LimitExceeded &) { fail(res, 413); }
