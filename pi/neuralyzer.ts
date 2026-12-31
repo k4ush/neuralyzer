@@ -160,7 +160,7 @@ async function message(value: unknown, scope: RequestScope): Promise<ObjectValue
   return result;
 }
 
-async function sanitize(payload: unknown, scope: RequestScope): Promise<ObjectValue> {
+async function scrubPayload(payload: unknown, scope: RequestScope): Promise<ObjectValue> {
   const request = object(payload);
   keys(request, ["model", "messages", "input", "system", "instructions", "max_tokens", "max_completion_tokens", "temperature", "top_p", "stream", "store", "stream_options", "tools", "tool_choice", "prompt_cache_key", "prompt_cache_retention", "reasoning_effort"]);
   // Pi and the provider config set these, not the conversation. A lone model ID
@@ -623,7 +623,7 @@ export const createNeuralyzer = (hostVersion: () => Promise<string | undefined>)
       const signal = ctx.signal ? AbortSignal.any([ctx.signal, scope.signal]) : scope.signal;
       const requestScope: RequestScope = { session: id, issued: new Set(active.issued), signal, results: new Map() };
       try {
-        const result = await sanitize(event.payload, requestScope);
+        const result = await scrubPayload(event.payload, requestScope);
         if (controls.closed()) throw Error("Session closed");
         for (const match of JSON.stringify(result).matchAll(ALIAS)) active.issued.add(match[0]);
         try {
