@@ -471,11 +471,11 @@ function configureNeuralyzer(pi: ExtensionAPI, hostVersion: () => Promise<string
     choosing = true;
     try {
       const selection = await ctx.ui.select(`Neuralyzer: ${state}`, enabled ? ["On", "Off"] : ["Off", "On"]);
-      if (!idle()) return;
+      if (!idle() || locked) return;
       if (selection === "Off" && enabled) {
         const confirmed = await ctx.ui.confirm("Turn Neuralyzer off for this session?",
           "Your provider may receive original messages, restored names and tool results from earlier turns.");
-        if (!confirmed || !idle()) return;
+        if (!confirmed || !idle() || locked) return;
         enabled = false;
         publish(ctx, "off");
         status(ctx, "Off");

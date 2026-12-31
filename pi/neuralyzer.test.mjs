@@ -2,12 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { resolve, join } from 'node:path';
+import { guardV1 } from '@pi-kaush/pi-neuralyzer/guard';
 import { createNeuralyzer } from './neuralyzer.ts';
 
 // Stand in for a verified Pi host.
 const neuralyzer = createNeuralyzer(async () => '1.12.0');
 
-function fixture(t, { locked = false, shortcut, ready = true, visibility } = {}) {
+function fixture(t, { locked = false, shortcut, ready = true, visibility, version = '1.12.0' } = {}) {
   const previousStatus = process.env.NEURALYZER_STATUS;
   if (visibility === undefined) delete process.env.NEURALYZER_STATUS;
   else process.env.NEURALYZER_STATUS = visibility;
@@ -29,9 +30,9 @@ function fixture(t, { locked = false, shortcut, ready = true, visibility } = {})
     rmSync(agentDir, { recursive: true, force: true });
   });
 
-  const handlers = {}, flags = {}, commands = {}, shortcuts = {}, statuses = [], calls = [];
+  const handlers = {}, flags = {}, commands = {}, shortcuts = {}, statuses = [], calls = [], notices = [];
   let selection, confirmation = false, confirms = 0, selects = 0, aborted = false;
-  let fetchFailure = false;
+  let fetchFailure = false, onSelect, onConfirm;
   globalThis.fetch = async (url, options = {}) => {
     calls.push({ url: String(url), options });
     if (fetchFailure) throw new Error('synthetic network failure');
@@ -53,14 +54,14 @@ function fixture(t, { locked = false, shortcut, ready = true, visibility } = {})
     ui: {
       theme: { bold: text => `<bold>${text}</bold>`, fg: (color, text) => `<${color}>${text}</${color}>` },
       setStatus(key, text) { statuses.push({ key, text }); },
-      async select() { selects++; return selection; },
-      async confirm() { confirms++; return confirmation; },
-      notify() {},
+      async select() { selects++; await onSelect?.(); return selection; },
+      async confirm() { confirms++; await onConfirm?.(); return confirmation; },
+      notify(message) { notices.push(message); },
     },
   };
-  neuralyzer(pi);
+  (version === '1.12.0' ? neuralyzer : createNeuralyzer(async () => version))(pi);
   return {
-    flags, commands, shortcuts, statuses, calls, ctx,
+    pi, flags, commands, shortcuts, statuses, calls, notices, ctx,
     start: (reason = 'startup') => handlers.session_start({ reason }, ctx),
     stop: (reason = 'quit') => handlers.session_shutdown({ reason }, ctx),
     reload: async () => {
@@ -72,6 +73,9 @@ function fixture(t, { locked = false, shortcut, ready = true, visibility } = {})
     request: () => handlers.before_provider_request({ payload: { model: 'm', messages: [{ role: 'user', content: 'synthetic' }] } }, ctx),
     choose(value) { selection = value; },
     confirm(value) { confirmation = value; },
+    setLocked(value) { locked = value; },
+    onSelect(fn) { onSelect = fn; },
+    onConfirm(fn) { onConfirm = fn; },
     failFetch() { fetchFailure = true; },
     get confirms() { return confirms; },
     get selects() { return selects; },
@@ -255,4 +259,30 @@ test('a resumed session restores which prompts went out masked', async t => {
   const marks = globalThis[Symbol.for('@pi-kaush/pi-neuralyzer/prompt-marks.v1')];
   assert.equal(marks.masked.get('Resumed PRIVATE prompt'), 'Resumed [PERSON_1] prompt');
   assert.equal(marks.masked.has('Unmasked prompt'), false);
+});
+
+test('/neuralyzer respects --neuralyzer set while its dialog is open', async t => {
+  const cases = [
+    { name: 'Off selected during select', when: 'select', selection: 'Off', version: '1.12.0', confirms: 0, mode: 'locked', status: '🔒 Neuralyzer: On · Locked', healthCalls: 1, notices: [] },
+    { name: 'Off confirmed during confirm', when: 'confirm', selection: 'Off', version: '1.12.0', confirms: 1, mode: 'locked', status: '🔒 Neuralyzer: On · Locked', healthCalls: 1, notices: [] },
+    { name: 'On selected on supported host', when: 'select', selection: 'On', version: '1.12.0', confirms: 0, mode: 'locked', status: '🔒 Neuralyzer: On · Locked', healthCalls: 1, notices: [] },
+    { name: 'On selected on unsupported host', when: 'select', selection: 'On', version: '1.0.0', confirms: 0, mode: 'blocked', status: '⛔ Neuralyzer: Blocked · Locked', healthCalls: 0, notices: ['Neuralyzer needs Pi 1.12.0 or later (found 1.0.0). Requests are blocked for this run.'] },
+  ];
+  for (const c of cases) await t.test(c.name, async t => {
+    const f = fixture(t, { locked: false, version: c.version });
+    f.choose(c.selection);
+    f.confirm(true);
+    const lock = async () => { f.setLocked(true); await f.start(); };
+    if (c.when === 'select') f.onSelect(lock);
+    else f.onConfirm(lock);
+    await f.command();
+    assert.equal(f.confirms, c.confirms);
+    assert.equal(guardV1(f.pi, f.ctx).mode, c.mode);
+    assert.equal(f.statuses.at(-1)?.text, c.status);
+    assert.equal(f.calls.filter(call => call.url.endsWith('/health')).length, c.healthCalls);
+    assert.deepEqual(f.notices, c.notices);
+    f.failFetch();
+    assert.deepEqual(await f.request(), {});
+    assert.equal(f.aborted, true);
+  });
 });
