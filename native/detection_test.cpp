@@ -19,8 +19,7 @@ std::vector<std::string> masked(const std::string& text, const std::vector<Span>
 std::vector<std::string> patterns(const std::string& text) { return masked(text, pattern_spans(text)); }
 
 std::vector<std::string> refined(const std::string& text, std::vector<Span> spans) {
-    refine_spans(text, spans);
-    return masked(text, spans);
+    return masked(text, refine_spans(text, std::move(spans)));
 }
 
 const std::vector<std::string> labels{
