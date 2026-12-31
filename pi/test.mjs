@@ -17,12 +17,14 @@ function fixture(fetchImpl) {
   });
   let aborted = false;
   const notices = [];
+  const branch = [];
   const ctx = {
     signal: new AbortController().signal, abort() { aborted = true; },
+    sessionManager: { getBranch: () => branch },
     ui: { notify(message) { notices.push(message); } },
   };
   return {
-    notices, entries, renderers,
+    notices, entries, renderers, branch,
     failEntries() { failEntry = true; },
     run: (payload, model) => handlers.before_provider_request({ payload }, { ...ctx, model }),
     end: message => handlers.message_end({ message }, ctx),
@@ -269,7 +271,7 @@ test('marks each masked prompt once with a quiet shield and no text', async () =
   await withFixture(fakeFetch, async f => {
     const prompt = { role: 'user', content: 'Email PRIVATE' };
     await f.run({ model: 'm', messages: [prompt] });
-    assert.deepEqual(f.entries, [{ type: 'neuralyzer-masked', data: undefined }]);
+    assert.deepEqual(f.entries, [{ type: 'neuralyzer-masked', data: { masked: 'Email [PERSON_1]' } }]);
     // Tool loop: the same prompt is resent with a tool result.
     await f.run({ model: 'm', messages: [prompt, { role: 'tool', tool_call_id: 'id', content: 'PRIVATE' }] });
     // A later prompt with nothing to mask.
@@ -279,7 +281,17 @@ test('marks each masked prompt once with a quiet shield and no text', async () =
     await f.run({ model: 'm', messages: [prompt, { role: 'user', content: 'thanks' }, { role: 'user', content: [{ type: 'input_text', text: 'Email PRIVATE' }] }] });
     assert.equal(f.entries.length, 2);
     const theme = { fg: (color, text) => '<' + color + '>' + text + '</' + color + '>' };
-    assert.deepEqual(f.renderers['neuralyzer-masked']({}, {}, theme).render(80), [' <dim>🛡️</dim>']);
+    const entry = { data: { masked: 'Email [PERSON_1]' } };
+    const collapsed = f.renderers['neuralyzer-masked'](entry, { expanded: false }, theme);
+    assert.deepEqual(collapsed.render(80), [' <dim>🛡\uFE0E</dim>']);
+    // A click opens the masked text; another closes it. Ctrl+O opens every mark.
+    assert.deepEqual(collapsed.handleMouse({ type: 'click', button: 'left' }), { handled: true });
+    assert.deepEqual(collapsed.render(80), [' <dim>🛡\uFE0E ⌁ sent as Email [PERSON_1]</dim>']);
+    assert.equal(collapsed.handleMouse({ type: 'press', button: 'left' }), undefined);
+    collapsed.handleMouse({ type: 'click', button: 'left' });
+    assert.deepEqual(collapsed.render(80), [' <dim>🛡\uFE0E</dim>']);
+    const wrapped = f.renderers['neuralyzer-masked'](entry, { expanded: true }, theme).render(26);
+    assert.deepEqual(wrapped, [' <dim>🛡\uFE0E ⌁ sent as Email</dim>', ' <dim>            [PERSON_1]</dim>']);
   });
 });
 
@@ -293,5 +305,21 @@ test('a tool-result-only turn and a failing entry never change the scrubbed requ
   await withFixture(fakeFetch, async f => {
     await f.run({ model: 'm', messages: [{ role: 'user', content: [{ type: 'tool_result', tool_use_id: 'id', content: 'PRIVATE' }] }] });
     assert.deepEqual(f.entries, []);
+  });
+});
+
+test('shares masked prompts with a layout extension by the text Pi shows', async () => {
+  const marks = globalThis[Symbol.for('@pi-kaush/pi-neuralyzer/prompt-marks.v1')];
+  await withFixture(fakeFetch, async f => {
+    f.branch.push({ id: 'u1', type: 'message', message: { role: 'user', content: [{ type: 'text', text: 'Email ' }, { type: 'text', text: 'PRIVATE' }] } });
+    await f.run({ model: 'm', messages: [{ role: 'user', content: 'Email PRIVATE' }] });
+    assert.deepEqual(f.entries.at(-1), { type: 'neuralyzer-masked', data: { messageId: 'u1', masked: 'Email [PERSON_1]' } });
+    assert.equal(marks.version, 1);
+    assert.equal(marks.masked.get('Email PRIVATE'), 'Email [PERSON_1]');
+    // A layout that draws the mark itself hides the fallback line.
+    marks.layout = 'synthetic-layout';
+    try {
+      assert.equal(f.renderers['neuralyzer-masked']({ data: {} }, { expanded: false }, { fg: (_c, t) => t }), undefined);
+    } finally { delete marks.layout; }
   });
 });

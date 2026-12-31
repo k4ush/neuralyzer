@@ -243,3 +243,16 @@ test('registers the optional shortcut from the isolated Pi agent directory', asy
   const f = fixture(t, { shortcut: 'ctrl+shift+y' });
   assert.deepEqual(Object.keys(f.shortcuts), ['ctrl+shift+y']);
 });
+
+test('a resumed session restores which prompts went out masked', async t => {
+  const f = fixture(t);
+  f.ctx.sessionManager.getBranch = () => [
+    { id: 'u1', type: 'message', message: { role: 'user', content: 'Resumed PRIVATE prompt' } },
+    { id: 'e1', type: 'custom', customType: 'neuralyzer-masked', data: { messageId: 'u1', masked: 'Resumed [PERSON_1] prompt' } },
+    { id: 'u2', type: 'message', message: { role: 'user', content: 'Unmasked prompt' } },
+  ];
+  await f.start('resume');
+  const marks = globalThis[Symbol.for('@pi-kaush/pi-neuralyzer/prompt-marks.v1')];
+  assert.equal(marks.masked.get('Resumed PRIVATE prompt'), 'Resumed [PERSON_1] prompt');
+  assert.equal(marks.masked.has('Unmasked prompt'), false);
+});

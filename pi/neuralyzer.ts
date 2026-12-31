@@ -201,6 +201,82 @@ function lastPrompt(payload: ObjectValue): { key: string; text: string } | undef
   }
 }
 
+// Which submitted prompts went out masked, shared with layout extensions such as
+// pi-content-layout that draw the mark inside the prompt. `masked` maps the text Pi
+// shows for a prompt to the text the provider received (placeholders only).
+// `expanded` holds prompts the user clicked open. A layout sets `layout` to take
+// over drawing, which hides the fallback line below the prompt.
+type PromptMarks = { version: 1; masked: Map<string, string>; expanded: Set<string>; layout?: string };
+const marksKey = Symbol.for("@pi-kaush/pi-neuralyzer/prompt-marks.v1");
+const marksRuntime: typeof globalThis & { [marksKey]?: PromptMarks } = globalThis;
+const promptMarks = marksRuntime[marksKey] ??= { version: 1, masked: new Map(), expanded: new Set() };
+const MASKED = "neuralyzer-masked";
+// Text presentation, so the theme can dim it like any other glyph.
+const SHIELD = "🛡\uFE0E";
+const SENT_AS = "⌁ sent as ";
+
+// The text Pi renders for a user message.
+function userText(message: unknown): string | undefined {
+  if (!message || typeof message !== "object" || (message as ObjectValue).role !== "user") return;
+  const content = (message as ObjectValue).content;
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return;
+  return content.filter(block => block && typeof block === "object" && (block as ObjectValue).type === "text")
+    .map(block => String((block as ObjectValue).text)).join("");
+}
+
+type Branch = { id: string; type: string; message?: unknown; customType?: string; data?: unknown }[];
+
+function latestUserPrompt(ctx: ExtensionContext): { id: string; text: string } | undefined {
+  const branch = ctx.sessionManager.getBranch() as unknown as Branch;
+  for (let i = branch.length - 1; i >= 0; i--) {
+    const text = branch[i].type === "message" ? userText(branch[i].message) : undefined;
+    if (text) return { id: branch[i].id, text };
+  }
+}
+
+// Resumed sessions: rebuild the marks from the entries that point at prompts.
+function restoreMarks(ctx: ExtensionContext) {
+  const branch = ctx.sessionManager.getBranch() as unknown as Branch;
+  const texts = new Map(branch.map(entry => [entry.id, entry.type === "message" ? userText(entry.message) : undefined]));
+  for (const entry of branch) {
+    if (entry.customType !== MASKED || !entry.data || typeof entry.data !== "object") continue;
+    const { messageId, masked } = entry.data as ObjectValue;
+    const text = typeof messageId === "string" ? texts.get(messageId) : undefined;
+    if (text && typeof masked === "string") promptMarks.masked.set(text, masked);
+  }
+}
+
+// Fallback when no layout extension draws the mark: a dim shield under the prompt
+// that opens to the masked text on click or with Pi's expand toggle (ctrl+o).
+function fallbackMark(masked: string, expanded: boolean, theme: { fg(color: "dim", text: string): string }) {
+  let open = false;
+  return {
+    render(width: number): string[] {
+      if (!(open || expanded)) return [" " + theme.fg("dim", SHIELD)];
+      // " 🛡︎ " and the label are one column per character.
+      const room = Math.max(1, width - 3 - SENT_AS.length);
+      // Wrap at spaces; split only words longer than a whole line.
+      const lines = [""];
+      for (const word of masked.split(" ")) {
+        let rest = [...word];
+        const last = lines.length - 1, used = [...lines[last]].length;
+        if (used && used + 1 + rest.length <= room) { lines[last] += " " + word; continue; }
+        if (used) lines.push("");
+        while (rest.length > room) { lines[lines.length - 1] = rest.slice(0, room).join(""); rest = rest.slice(room); lines.push(""); }
+        lines[lines.length - 1] = rest.join("");
+      }
+      return lines.map((line, i) => " " + theme.fg("dim", (i ? " ".repeat(2 + SENT_AS.length) : `${SHIELD} ${SENT_AS}`) + line));
+    },
+    handleMouse(event: { type?: string; button?: string }) {
+      if (event.type !== "click" || event.button !== "left") return undefined;
+      open = !open;
+      return { handled: true };
+    },
+    invalidate() {},
+  };
+}
+
 type Shortcut = Parameters<ExtensionAPI["registerShortcut"]>[0];
 
 function isShortcut(value: unknown): value is Shortcut {
@@ -356,6 +432,7 @@ function configureNeuralyzer(pi: ExtensionAPI, hostVersion: () => Promise<string
   });
 
   pi.on("session_start", async (event, ctx) => {
+    try { restoreMarks(ctx); } catch { /* Marks are display only. */ }
     locked = pi.getFlag("neuralyzer") === true;
     const version = await hostVersion();
     unsupported = supportedPi(version) ? undefined :
@@ -448,13 +525,15 @@ export const createNeuralyzer = (hostVersion: () => Promise<string | undefined>)
   const controls = configureNeuralyzer(pi, hostVersion);
   let session: Promise<string> | undefined;
   const issued = new Set<string>();
-  // A quiet 🛡️ under each prompt that went out masked. The entry holds no text.
-  const MASKED = "neuralyzer-masked";
+  // A quiet shield for each prompt that went out masked. The entry stores the
+  // prompt entry ID and the masked text the provider saw, never the original.
+  // With a layout extension, the mark and the masked text sit inside the prompt.
   let markedPrompt: string | undefined;
-  pi.registerEntryRenderer?.(MASKED, (_entry, _options, theme) => ({
-    render: () => [" " + theme.fg("dim", "🛡️")],
-    invalidate() {},
-  }));
+  pi.registerEntryRenderer?.(MASKED, (entry, options, theme) => {
+    if (promptMarks.layout) return undefined;
+    const masked = entry.data && typeof entry.data === "object" ? (entry.data as ObjectValue).masked : undefined;
+    return fallbackMark(typeof masked === "string" ? masked : "", options.expanded, theme);
+  });
 
   function getSession(): Promise<string> {
     if (controls.closed()) throw Error("Session closed");
@@ -481,7 +560,10 @@ export const createNeuralyzer = (hostVersion: () => Promise<string | undefined>)
           const before = lastPrompt(object(event.payload)), after = lastPrompt(result);
           if (before && after && before.key !== markedPrompt && before.text !== after.text) {
             markedPrompt = before.key;
-            pi.appendEntry(MASKED);
+            let prompt: { id: string; text: string } | undefined;
+            try { prompt = latestUserPrompt(ctx); } catch { /* No session to point at. */ }
+            if (prompt) promptMarks.masked.set(prompt.text, after.text);
+            pi.appendEntry(MASKED, prompt ? { messageId: prompt.id, masked: after.text } : { masked: after.text });
           }
         } catch { /* Display only; never affects the scrubbed request. */ }
         controls.status(ctx, "On");
