@@ -89,6 +89,18 @@ int main() {
     }
     rejects<LimitExceeded>([&] { scrub_text(fake_detect, many, other); });
     assert(restore_text("[ACCOUNT_1]", other) == "[ACCOUNT_1]");
+    {
+        // Repeated aliases expanding past max_body_bytes (400,000) must be rejected.
+        SessionId cap = create_session();
+        std::string big(10000, 'a');
+        detected = {{0, big.size(), "account"}};
+        assert(scrub_text(fake_detect, big, cap) == "[ACCOUNT_1]");
+        std::string at_limit;
+        for (int i = 0; i < 40; ++i) at_limit += "[ACCOUNT_1]";
+        assert(restore_text(at_limit, cap) == std::string(max_body_bytes, 'a'));
+        rejects<LimitExceeded>([&] { restore_text(at_limit + "[ACCOUNT_1]", cap); });
+        drop_session(cap);
+    }
     drop_session(id);
     rejects<SessionMissing>([&] { restore_text("x", id); });
     rejects<SessionMissing>([&] { scrub_text(fake_detect, "x", id); });
