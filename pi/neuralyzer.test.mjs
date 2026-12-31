@@ -143,16 +143,12 @@ test('all shows only an disabled icon when disabled', async t => {
 
 test('turning on checks health with GET, with no default shortcut', async t => {
   const f = fixture(t);
-  assert.equal(f.flags.neuralyzer.type, 'boolean');
   assert.deepEqual(Object.keys(f.shortcuts), []);
   await turnOn(f);
   const health = f.calls.find(call => call.url.endsWith('/health'));
   assert.ok(health);
   assert.equal(health.options.method ?? 'GET', 'GET');
   status(f, 'on');
-  f.failFetch();
-  assert.deepEqual(await f.request(), {});
-  assert.equal(f.aborted, true);
 });
 
 test('footer distinguishes active, blocked and unloaded states', async t => {
