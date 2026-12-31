@@ -22,6 +22,7 @@ build:
 	clang++ $(FLAGS) -dynamiclib -o $(BLOOD)/libdetector.dylib $(LOCAL)/detector.o \
 	    detection.cpp sessions.cpp http_server.cpp $(LIBS) $(FRAMEWORKS) \
 	    -Wl,-install_name,@loader_path/blood-package/libdetector.dylib
+	strip -x $(BLOOD)/libdetector.dylib
 	cp main.blood package.blood $(BLOOD)/
 	cd $(BLOOD) && blood build native.main --release -o ../detect
 
