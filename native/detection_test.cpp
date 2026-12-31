@@ -58,6 +58,9 @@ int main() {
     assert(patterns("savings of 12%").empty());
     assert(patterns("GB00WEST12345698765432").empty());
     assert(patterns("accountant 123456").empty());
+    // Credentials match and skip past the value so nested keys are not re-matched.
+    assert(patterns("api_key=\"sk_test_123\"") == V{"CREDENTIAL:\"sk_test_123\""});
+    assert(patterns("password=\"api_key: inner\"") == V{"CREDENTIAL:\"api_key: inner\""});
 
     // The best path drops a surname the model only leans towards (45%).
     const std::string text = "Ask Priya and Raman";
