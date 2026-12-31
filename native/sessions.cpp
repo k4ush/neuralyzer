@@ -21,9 +21,9 @@ struct Session {
     std::map<std::string, size_t> counters;
     size_t value_bytes = 0;
 };
-std::unordered_map<std::string, Session> sessions;
+std::unordered_map<SessionId, Session> sessions;
 
-Session &find_session(const std::string &id, Clock::time_point now = Clock::now()) {
+Session &find_session(const SessionId &id, Clock::time_point now = Clock::now()) {
     expire_sessions(now);
     auto it = sessions.find(id);
     if (it == sessions.end()) throw SessionMissing();
@@ -116,26 +116,27 @@ bool expire_sessions(Clock::time_point now) {
     return !sessions.empty();
 }
 
-std::string create_session(Clock::time_point now) {
+SessionId create_session(Clock::time_point now) {
     expire_sessions(now);
     if (sessions.size() >= max_sessions) throw LimitExceeded();
     static constexpr char hex[] = "0123456789abcdef";
     for (;;) {
         unsigned char bytes[32];
         arc4random_buf(bytes, sizeof(bytes));
-        std::string id;
-        id.reserve(64);
-        for (unsigned char byte : bytes) { id += hex[byte >> 4]; id += hex[byte & 15]; }
+        std::string raw;
+        raw.reserve(64);
+        for (unsigned char byte : bytes) { raw += hex[byte >> 4]; raw += hex[byte & 15]; }
+        SessionId id = SessionId::parse(raw).value();
         if (sessions.emplace(id, Session{now}).second) return id;
     }
 }
 
-void drop_session(const std::string &id) {
+void drop_session(const SessionId &id) {
     expire_sessions();
     if (!sessions.erase(id)) throw SessionMissing();
 }
 
-std::string scrub_text(const Detector &detector, const std::string &text, const std::optional<std::string> &id) {
+std::string scrub_text(const Detector &detector, const std::string &text, const std::optional<SessionId> &id) {
     if (!id) expire_sessions();
     Session ephemeral;
     Session *session = id ? &find_session(*id) : &ephemeral;
@@ -161,7 +162,7 @@ std::string scrub_text(const Detector &detector, const std::string &text, const 
     return result;
 }
 
-std::string restore_text(const std::string &text, const std::string &id, Clock::time_point now) {
+std::string restore_text(const std::string &text, const SessionId &id, Clock::time_point now) {
     const Session &session = find_session(id, now);
     std::string result;
     for (size_t i = 0; i < text.size();) {

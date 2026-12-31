@@ -98,16 +98,9 @@ bool valid_text(const std::string &text) {
     return true;
 }
 
-bool valid_session(const std::string &id) {
-    if (id.size() != 64) return false;
-    for (char c : id)
-        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
-    return true;
-}
-
-std::optional<std::string> session_header(const httplib::Request &req) {
+std::optional<SessionId> session_header(const httplib::Request &req) {
     if (!req.has_header("X-Neuralyzer-Session")) return std::nullopt;
-    return req.get_header_value("X-Neuralyzer-Session");
+    return SessionId::parse(req.get_header_value("X-Neuralyzer-Session"));
 }
 
 bool valid_headers(const httplib::Request &req) {
@@ -217,12 +210,13 @@ extern "C" int neuralyzer_http_serve(pf_ctx *model) {
                     return true;
                 }, false);
                 if (!body.is_object()) { fail(res); return; }
+                const bool has_session = req.has_header("X-Neuralyzer-Session");
                 auto id = session_header(req);
-                if (id && !valid_session(*id)) { fail(res, 404); return; }
+                if (has_session && !id) { fail(res, 404); return; }
                 if (req.path == "/sessions") {
                     if (!body.empty() || id) { fail(res); return; }
                     std::lock_guard<std::mutex> lock(model_mutex);
-                    reply(res, {{"session", create_session()}});
+                    reply(res, {{"session", create_session().str()}});
                     return;
                 }
                 std::string text;
@@ -255,7 +249,7 @@ extern "C" int neuralyzer_http_serve(pf_ctx *model) {
         server.Post("/v1/chat/completions", post);
         server.Delete("/sessions", [&](const httplib::Request &req, httplib::Response &res) {
             auto id = session_header(req);
-            if (!id || !valid_session(*id)) { fail(res, 404); return; }
+            if (!id) { fail(res, 404); return; }
             try {
                 std::lock_guard<std::mutex> lock(model_mutex);
                 drop_session(*id);
