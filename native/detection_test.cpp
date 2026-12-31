@@ -61,6 +61,42 @@ int main() {
     // Credentials match and skip past the value so nested keys are not re-matched.
     assert(patterns("api_key=\"sk_test_123\"") == V{"CREDENTIAL:\"sk_test_123\""});
     assert(patterns("password=\"api_key: inner\"") == V{"CREDENTIAL:\"api_key: inner\""});
+    assert(patterns("secret-key='s3cr3t'") == V{"CREDENTIAL:'s3cr3t'"});
+    assert(patterns("access token: \"a\\\"b\"") == V{"CREDENTIAL:\"a\\\"b\""});
+    assert(patterns("password=hunter2 ok") == V{"CREDENTIAL:hunter2"});
+    assert(patterns("api_key= ").empty());
+    assert(patterns("password is secret").empty());
+    assert(patterns("api_token=abc").empty());
+    // Emails require a local part and a dotted domain.
+    assert(patterns("Contact a.b+1@sub.example.com today") == V{"EMAIL:a.b+1@sub.example.com"});
+    assert(patterns("not@nodot").empty());
+    assert(patterns("@example.com").empty());
+    // Prefixed tokens require at least 16 token characters and a clean left boundary.
+    assert(patterns("sk-1234567890abcdef") == V{"CREDENTIAL:sk-1234567890abcdef"});
+    assert(patterns("pk-1234567890abcdef") == V{"CREDENTIAL:pk-1234567890abcdef"});
+    assert(patterns("ghp_1234567890abcdef") == V{"CREDENTIAL:ghp_1234567890abcdef"});
+    assert(patterns("github_pat_1234567890abcdef") == V{"CREDENTIAL:github_pat_1234567890abcdef"});
+    assert(patterns("sk-1234567890abcde").empty());
+    assert(patterns("xsk-1234567890abcdef").empty());
+    assert(patterns("foo-sk-1234567890abcdef").empty());
+    // SSN and Luhn-checked payment card numbers.
+    assert(patterns("SSN 123-45-6789.") == V{"SSN:123-45-6789"});
+    assert(patterns("123-45-67890").empty());
+    assert(patterns("123-45-6789a").empty());
+    assert(patterns("card 4111 1111 1111 1111 ok") == V{"CARD:4111 1111 1111 1111"});
+    assert(patterns("card 4111 1111 1111 1112 ok").empty());
+    assert(patterns("411111111111").empty());
+    // US phone formats reject invalid area codes, exchanges, and trailing word characters.
+    assert(patterns("(555) 867-5309") == V{"PHONE:(555) 867-5309"});
+    assert(patterns("+1 555-867-5309") == (V{"PHONE:+1 555-867-5309", "PHONE:555-867-5309"}));
+    assert(patterns("+1-(555) 867-5309") == (V{"PHONE:+1-(555) 867-5309", "PHONE:(555) 867-5309"}));
+    assert(patterns("555-867-5309") == V{"PHONE:555-867-5309"});
+    assert(patterns("555 867 5309") == V{"PHONE:555 867 5309"});
+    assert(patterns("555.867.5309") == V{"PHONE:555.867.5309"});
+    assert(patterns("(155) 867-5309").empty());
+    assert(patterns("055-867-5309").empty());
+    assert(patterns("555-167-5309").empty());
+    assert(patterns("555-867-5309x").empty());
 
     // The best path drops a surname the model only leans towards (45%).
     const std::string text = "Ask Priya and Raman";
