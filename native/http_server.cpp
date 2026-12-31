@@ -18,7 +18,7 @@
 
 namespace {
 using json = nlohmann::json;
-constexpr size_t body_limit = 400000;
+constexpr size_t body_limit = max_body_bytes;
 constexpr size_t text_limit = 32000;
 
 // Only the accept loop calls enqueue and on_idle. Don't unload while a

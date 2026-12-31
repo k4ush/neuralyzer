@@ -175,7 +175,7 @@ std::string restore_text(const std::string &text, const SessionId &id, Clock::ti
         if (end != i) {
             auto it = session.aliases.find(text.substr(i, end - i));
             if (it != session.aliases.end()) {
-                if (result.size() + it->second.size() > 400000) throw LimitExceeded();
+                if (result.size() + it->second.size() > max_body_bytes) throw LimitExceeded();
                 result += it->second;
             }
             else result.append(text, i, end - i);

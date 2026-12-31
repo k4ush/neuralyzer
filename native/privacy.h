@@ -31,6 +31,8 @@ template <> struct hash<SessionId> {
 };
 }
 
+inline constexpr size_t max_body_bytes = 400000;
+
 struct Span {
     size_t start, end;
     std::string label;
