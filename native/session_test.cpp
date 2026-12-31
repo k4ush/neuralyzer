@@ -31,6 +31,41 @@ int main() {
     detected.clear();
     assert(scrub_text(nullptr, "Send to 123", id) == "Send to [ACCOUNT_1]");
     assert(scrub_text(nullptr, "Send to 123", other) == "Send to 123");
+    {
+        std::string wb = create_session();
+        detected = {{0, 3, "account"}};
+        assert(scrub_text(nullptr, "123", wb) == "[ACCOUNT_1]");
+        detected = {{0, 4, "person"}};
+        assert(scrub_text(nullptr, "mark", wb) == "[PERSON_1]");
+        detected = {{0, 3, "person"}};
+        assert(scrub_text(nullptr, "xé", wb) == "[PERSON_2]");
+        detected = {{0, 14, "phone"}};
+        assert(scrub_text(nullptr, "(555) 867-5309", wb) == "[PHONE_1]");
+        detected = {{0, 5, "person"}};
+        assert(scrub_text(nullptr, "Jo Jo", wb) == "[PERSON_3]");
+        detected.clear();
+        struct Case { const char *input; const char *expected; };
+        const Case cases[] = {
+            {"Send to 123", "Send to [ACCOUNT_1]"},
+            {"(123)", "([ACCOUNT_1])"},
+            {"123-456", "[ACCOUNT_1]-456"},
+            {"call (555) 867-5309.", "call [PHONE_1]."},
+            {"x(555) 867-5309", "x[PHONE_1]"},
+            {"xé y", "[PERSON_2] y"},
+            {"12345", "12345"},
+            {"0123", "0123"},
+            {"foo_123", "foo_123"},
+            {"123_bar", "123_bar"},
+            {"1234 123", "1234 [ACCOUNT_1]"},
+            {"markdown", "markdown"},
+            {"bookmark", "bookmark"},
+            {"xéy", "xéy"},
+            {"(555) 867-53098", "(555) 867-53098"},
+            {"xJo Jo Jo", "xJo [PERSON_3]"},
+        };
+        for (const auto &c : cases) assert(scrub_text(nullptr, c.input, wb) == c.expected);
+        drop_session(wb);
+    }
     detected = {{1, 4, "person"}, {3, 6, "email"}, {1, 3, "other"}};
     assert(scrub_text(nullptr, "abcdefg", id) == "a[PERSON_2]g");
     assert(restore_text("a[PERSON_2]g", id) == "abcdefg");

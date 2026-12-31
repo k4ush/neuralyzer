@@ -33,6 +33,8 @@ Session &find_session(const std::string &id) {
 
 bool upper(char c) { return c >= 'A' && c <= 'Z'; }
 bool digit(char c) { return c >= '0' && c <= '9'; }
+bool alpha(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
+bool word(char c) { return alpha(c) || digit(c) || c == '_' || static_cast<unsigned char>(c) >= 128; }
 
 // Only canonical aliases can ever be generated. Reject them in scrub input:
 // otherwise a literal can become indistinguishable from a replacement later.
@@ -142,9 +144,13 @@ std::string scrub_text(pf_ctx *ctx, const std::string &text, const std::optional
     for (const auto &[value, alias] : session->values) {
         size_t offset = 0;
         while ((offset = text.find(value, offset)) != std::string::npos) {
+            size_t end = offset + value.size();
+            bool left = !word(value.front()) || offset == 0 || !word(text[offset - 1]);
+            bool right = !word(value.back()) || end == text.size() || !word(text[end]);
+            if (!left || !right) { ++offset; continue; }
             if (spans.size() >= 64000) throw LimitExceeded();
-            spans.push_back({offset, offset + value.size(), alias.substr(1, alias.rfind('_') - 1)});
-            offset += value.size();
+            spans.push_back({offset, end, alias.substr(1, alias.rfind('_') - 1)});
+            offset = end;
         }
     }
     // Failed detection, limit or collision must not leave partial mappings behind.
