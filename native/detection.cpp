@@ -314,7 +314,7 @@ std::vector<Span> model_spans(const pf::ner::label_table& table, const std::vect
     return spans;
 }
 
-void refine_spans(const std::string& text, std::vector<Span>& spans) {
+std::vector<Span> refine_spans(const std::string& text, std::vector<Span> spans) {
     // A token can cover part of a word ("pr" + "iya"). Mask the whole word.
     for (auto& span : spans) {
         while (span.start > 0 && word(text[span.start - 1]) && word(text[span.start])) --span.start;
@@ -343,7 +343,7 @@ void refine_spans(const std::string& text, std::vector<Span>& spans) {
             merged.back().end = std::max(merged.back().end, span.end);
         } else merged.push_back(std::move(span));
     }
-    spans = std::move(merged);
+    return merged;
 }
 
 namespace {
@@ -396,6 +396,5 @@ std::vector<Span> detect(pf_ctx* ctx, const std::string& text) {
         } catch (...) { cleanup(); throw; }
     }
     cleanup();
-    refine_spans(text, spans);
-    return spans;
+    return refine_spans(text, std::move(spans));
 }

@@ -9,4 +9,4 @@
 std::vector<Span> pattern_spans(const std::string& text);
 std::vector<Span> model_spans(const pf::ner::label_table& table, const std::vector<float>& emit,
                               const int32_t* offsets, size_t tokens, const std::string& text);
-void refine_spans(const std::string& text, std::vector<Span>& spans);
+std::vector<Span> refine_spans(const std::string& text, std::vector<Span> spans);
