@@ -230,13 +230,18 @@ function userText(message: unknown): string | undefined {
     .map(block => String((block as ObjectValue).text)).join("");
 }
 
-type Branch = { id: string; type: string; message?: unknown; customType?: string; data?: unknown }[];
+type Branch = (
+  | { id: string; type: "message"; message?: unknown }
+  | { id: string; type: "custom"; customType?: string; data?: unknown }
+  | { id: string; type: string; message?: never; customType?: never; data?: never }
+)[];
 
 function latestUserPrompt(ctx: ExtensionContext): { id: string; text: string } | undefined {
   const branch = ctx.sessionManager.getBranch() as unknown as Branch;
   for (let i = branch.length - 1; i >= 0; i--) {
-    const text = branch[i].type === "message" ? userText(branch[i].message) : undefined;
-    if (text) return { id: branch[i].id, text };
+    const entry = branch[i];
+    const text = entry.type === "message" ? userText(entry.message) : undefined;
+    if (text) return { id: entry.id, text };
   }
 }
 
@@ -247,7 +252,7 @@ function restoreMarks(ctx: ExtensionContext) {
   const branch = ctx.sessionManager.getBranch() as unknown as Branch;
   const texts = new Map(branch.map(entry => [entry.id, entry.type === "message" ? userText(entry.message) : undefined]));
   for (const entry of branch) {
-    if (entry.customType !== MASKED || !entry.data || typeof entry.data !== "object") continue;
+    if (entry.type !== "custom" || entry.customType !== MASKED || !entry.data || typeof entry.data !== "object") continue;
     const { messageId, masked } = entry.data as ObjectValue;
     const text = typeof messageId === "string" ? texts.get(messageId) : undefined;
     if (text && typeof masked === "string") promptMarks.masked.set(text, masked);
