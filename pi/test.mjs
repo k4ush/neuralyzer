@@ -408,3 +408,31 @@ test('shares masked prompts with a layout extension by the text Pi shows', async
     } finally { delete marks.layout; }
   });
 });
+
+test('session_shutdown during in-flight session creation or scrub returns {} without recording marks', async t => {
+  const marks = globalThis[Symbol.for('@pi-kaush/pi-neuralyzer/prompt-marks.v1')];
+  for (const stage of ['session', 'scrub']) await t.test(stage, async () => {
+    let markStarted, release, scrubCalls = 0;
+    const started = new Promise(resolve => { markStarted = resolve; });
+    const gate = new Promise(resolve => { release = resolve; });
+    await withFixture(async (url, options) => {
+      if (url.endsWith('/scrub')) scrubCalls++;
+      if ((stage === 'session') === url.endsWith('/sessions') && options.method === 'POST') {
+        markStarted();
+        await gate;
+      }
+      return fakeFetch(url, options);
+    }, async f => {
+      const pending = f.run({ model: 'm', messages: [{ role: 'user', content: 'Email PRIVATE' }] });
+      await started;
+      const closing = f.shutdown();
+      release();
+      const [result] = await Promise.all([pending, closing]);
+      assert.deepEqual(result, {});
+      assert.equal(f.aborted(), true);
+      assert.deepEqual(f.entries, []);
+      assert.equal(marks.masked.size, 0);
+      if (stage === 'session') assert.equal(scrubCalls, 0);
+    });
+  });
+});
