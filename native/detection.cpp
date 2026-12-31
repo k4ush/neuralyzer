@@ -297,7 +297,10 @@ std::vector<Span> model_spans(const pf::ner::label_table& table, const std::vect
     const std::vector<Span> found = spans;
     for (size_t t = 0; t < tokens; ++t) {
         if (covered[t] || weak[t] < 0.35) continue;
-        size_t first = word_start(static_cast<size_t>(offsets[2 * t + 1]) - 1);
+        const int32_t raw_start = offsets[2 * t], raw_end = offsets[2 * t + 1];
+        if (raw_start < 0 || raw_end <= raw_start || static_cast<size_t>(raw_end) > text.size())
+            throw std::runtime_error("invalid model span");
+        size_t first = word_start(static_cast<size_t>(raw_end) - 1);
         size_t last = word_stop(first);
         if (!name_start(text, first)) continue;
         for (const auto& span : found) {

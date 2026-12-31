@@ -5,6 +5,7 @@
 #include <cmath>
 #include <iostream>
 #include <map>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -88,6 +89,31 @@ int main() {
     assert(model_spans(table, emit, key_offsets, 1, key).empty());
     emit = emissions({{{"S-first_name", 0.4}}});
     assert(model_spans(table, emit, key_offsets, 1, key).empty());
+
+    // Invalid offsets on an uncovered weak token throw before word_start indexes text.
+    {
+        const std::string bad_text = "ask Priya";
+        const auto bad_emit = emissions({{{"S-date", 0.40}}, {{"S-first_name", 0.99}}});
+        const int32_t bad_cases[][4] = {
+            {0, 0, 4, 9},
+            {5, 3, 4, 9},
+            {-1, 3, 4, 9},
+            {0, 100, 4, 9},
+        };
+        for (const auto& bad_offsets : bad_cases) {
+            bool threw = false;
+            try {
+                (void)model_spans(table, bad_emit, bad_offsets, 2, bad_text);
+            } catch (const std::runtime_error& err) {
+                threw = std::string(err.what()) == "invalid model span";
+            }
+            assert(threw);
+        }
+        // A valid non-neighbor weak token ending at text.size() is accepted.
+        const int32_t edge_offsets[] = {0, 3, 3, 9};
+        const auto edge_emit = emissions({{{"S-first_name", 0.99}}, {{"S-date", 0.40}}});
+        assert(masked(bad_text, model_spans(table, edge_emit, edge_offsets, 2, bad_text)) == V{"PERSON:ask"});
+    }
 
     // Capitalized words after a name join it; common capitalized words don't.
     assert(refined("Call John Example tomorrow", {{5, 9, "PERSON"}}) == V{"PERSON:John Example"});
