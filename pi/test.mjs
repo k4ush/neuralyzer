@@ -13,7 +13,7 @@ function fixture(fetchImpl) {
   process.env.PI_CODING_AGENT_DIR = join(tmpdir(), `neuralyzer-absent-${randomUUID()}`);
   globalThis.fetch = fetchImpl;
   const entries = [], renderers = {};
-  let failEntry = false;
+  let failEntry = false, failBranch = false;
   neuralyzer({
     registerFlag() {}, registerCommand() {}, on(name, fn) { handlers[name] = fn; },
     registerEntryRenderer(type, render) { renderers[type] = render; },
@@ -24,12 +24,13 @@ function fixture(fetchImpl) {
   const branch = [];
   const ctx = {
     signal: new AbortController().signal, abort() { aborted = true; },
-    sessionManager: { getBranch: () => branch },
+    sessionManager: { getBranch: () => { if (failBranch) throw Error('no branch'); return branch; } },
     ui: { notify(message) { notices.push(message); } },
   };
   return {
     notices, entries, renderers, branch,
     failEntries() { failEntry = true; },
+    failBranch() { failBranch = true; },
     run: (payload, model) => handlers.before_provider_request({ payload }, { ...ctx, model }),
     end: message => handlers.message_end({ message }, ctx),
     shutdown: () => handlers.session_shutdown({}, ctx),
@@ -433,6 +434,203 @@ test('session_shutdown during in-flight session creation or scrub returns {} wit
       assert.deepEqual(f.entries, []);
       assert.equal(marks.masked.size, 0);
       if (stage === 'session') assert.equal(scrubCalls, 0);
+    });
+  });
+});
+
+test('stale prompt completion does not corrupt newer prompt marks or duplicate entries', async t => {
+  const marks = globalThis[Symbol.for('@pi-kaush/pi-neuralyzer/prompt-marks.v1')];
+  const deferred = () => { let resolve; return { promise: new Promise(r => { resolve = r; }), resolve }; };
+  const scrubBoth = (text) => text.replaceAll('ALICE', '[PERSON_1]').replaceAll('BOB', '[PERSON_2]');
+
+  await t.test('older masked prompt resolving after newer masked prompt', async () => {
+    let scrubs = 0;
+    const gate = deferred();
+    await withFixture(async (url, options) => {
+      if (url.endsWith('/sessions')) return fakeFetch(url, options);
+      const body = JSON.parse(options.body);
+      if (++scrubs === 1) await gate.promise;
+      return Response.json({ text: scrubBoth(body.text) });
+    }, async f => {
+      f.branch.push({ id: 'u1', type: 'message', message: { role: 'user', content: 'Email ALICE' } });
+      const p1 = f.run({ model: 'm', messages: [{ role: 'user', content: 'Email ALICE' }] });
+      await new Promise(resolve => setImmediate(resolve));
+      f.branch.push({ id: 'u2', type: 'message', message: { role: 'user', content: 'Email BOB' } });
+      await f.run({ model: 'm', messages: [{ role: 'user', content: 'Email ALICE' }, { role: 'user', content: 'Email BOB' }] });
+      gate.resolve();
+      await p1;
+      assert.deepEqual([...marks.masked.entries()], [['Email BOB', 'Email [PERSON_2]']]);
+      await f.run({ model: 'm', messages: [{ role: 'user', content: 'Email ALICE' }, { role: 'user', content: 'Email BOB' }, { role: 'tool', tool_call_id: 't1', content: 'ok' }] });
+      assert.deepEqual(f.entries, [
+        { type: 'neuralyzer-masked', data: { messageId: 'u2', masked: 'Email [PERSON_2]' } },
+      ]);
+    });
+  });
+
+  await t.test('older masked prompt resolving after newer unmasked prompt', async () => {
+    let scrubs = 0;
+    const gate = deferred();
+    await withFixture(async (url, options) => {
+      if (url.endsWith('/sessions')) return fakeFetch(url, options);
+      const body = JSON.parse(options.body);
+      if (++scrubs === 1) await gate.promise;
+      return Response.json({ text: scrubBoth(body.text) });
+    }, async f => {
+      f.branch.push({ id: 'u1', type: 'message', message: { role: 'user', content: 'Email ALICE' } });
+      const p1 = f.run({ model: 'm', messages: [{ role: 'user', content: 'Email ALICE' }] });
+      await new Promise(resolve => setImmediate(resolve));
+      f.branch.push({ id: 'u2', type: 'message', message: { role: 'user', content: 'thanks' } });
+      await f.run({ model: 'm', messages: [{ role: 'user', content: 'Email ALICE' }, { role: 'user', content: 'thanks' }] });
+      gate.resolve();
+      await p1;
+      assert.deepEqual(f.entries, []);
+      assert.deepEqual([...marks.masked.entries()], []);
+    });
+  });
+
+  await t.test('older masked prompt resolving after newer masked prompt on empty branch', async () => {
+    let scrubs = 0;
+    const gate = deferred();
+    await withFixture(async (url, options) => {
+      if (url.endsWith('/sessions')) return fakeFetch(url, options);
+      const body = JSON.parse(options.body);
+      if (++scrubs === 1) await gate.promise;
+      return Response.json({ text: scrubBoth(body.text) });
+    }, async f => {
+      const p1 = f.run({ model: 'm', messages: [{ role: 'user', content: 'Email ALICE' }] });
+      await new Promise(resolve => setImmediate(resolve));
+      await f.run({ model: 'm', messages: [{ role: 'user', content: 'Email ALICE' }, { role: 'user', content: 'Email BOB' }] });
+      gate.resolve();
+      await p1;
+      await f.run({ model: 'm', messages: [{ role: 'user', content: 'Email ALICE' }, { role: 'user', content: 'Email BOB' }, { role: 'tool', tool_call_id: 't1', content: 'ok' }] });
+      assert.deepEqual(f.entries, [
+        { type: 'neuralyzer-masked', data: { masked: 'Email [PERSON_2]' } },
+      ]);
+    });
+  });
+
+  await t.test('new prompt appended to branch while older scrub is pending', async () => {
+    const gate = deferred();
+    await withFixture(async (url, options) => {
+      if (url.endsWith('/sessions')) return fakeFetch(url, options);
+      const body = JSON.parse(options.body);
+      await gate.promise;
+      return Response.json({ text: scrubBoth(body.text) });
+    }, async f => {
+      f.branch.push({ id: 'u1', type: 'message', message: { role: 'user', content: 'Email ALICE' } });
+      const p1 = f.run({ model: 'm', messages: [{ role: 'user', content: 'Email ALICE' }] });
+      await new Promise(resolve => setImmediate(resolve));
+      f.branch.push({ id: 'u2', type: 'message', message: { role: 'user', content: 'thanks' } });
+      gate.resolve();
+      await p1;
+      assert.deepEqual(f.entries, []);
+      assert.deepEqual([...marks.masked.entries()], []);
+    });
+  });
+
+  await t.test('older masked prompt stalled during session creation resolves after newer prompt', async () => {
+    const sessionGate = deferred();
+    let releaseSession = false;
+    await withFixture(async (url, options) => {
+      if (url.endsWith('/sessions') && !releaseSession) {
+        releaseSession = true;
+        await sessionGate.promise;
+      }
+      if (url.endsWith('/sessions')) return fakeFetch(url, options);
+      const body = JSON.parse(options.body);
+      return Response.json({ text: scrubBoth(body.text) });
+    }, async f => {
+      f.branch.push({ id: 'u1', type: 'message', message: { role: 'user', content: 'Email ALICE' } });
+      const p1 = f.run({ model: 'm', messages: [{ role: 'user', content: 'Email ALICE' }] });
+      await new Promise(resolve => setImmediate(resolve));
+      f.branch.push({ id: 'u2', type: 'message', message: { role: 'user', content: 'thanks' } });
+      const p2 = f.run({ model: 'm', messages: [{ role: 'user', content: 'Email ALICE' }, { role: 'user', content: 'thanks' }] });
+      sessionGate.resolve();
+      await p2;
+      await p1;
+      assert.deepEqual(f.entries, []);
+      assert.deepEqual([...marks.masked.entries()], []);
+    });
+  });
+
+  // Adjacent outcomes that must stay identical.
+  await t.test('overlapping requests for the same prompt emit one mark even if the second fails', async () => {
+    let scrubs = 0;
+    const g1 = deferred(), g2 = deferred();
+    await withFixture(async (url, options) => {
+      if (url.endsWith('/sessions')) return fakeFetch(url, options);
+      const n = ++scrubs;
+      const body = JSON.parse(options.body);
+      if (n === 1) await g1.promise;
+      if (n === 2) { await g2.promise; return new Response('', { status: 500 }); }
+      return Response.json({ text: body.text.replaceAll('PRIVATE', '[PERSON_1]') });
+    }, async f => {
+      f.branch.push({ id: 'u1', type: 'message', message: { role: 'user', content: 'Email PRIVATE' } });
+      const p1 = f.run({ model: 'm', messages: [{ role: 'user', content: 'Email PRIVATE' }] });
+      const p2 = f.run({ model: 'm', messages: [{ role: 'user', content: 'Email PRIVATE' }] });
+      await new Promise(resolve => setImmediate(resolve));
+      g1.resolve();
+      await p1;
+      g2.resolve();
+      assert.deepEqual(await p2, {});
+      assert.deepEqual(f.entries, [{ type: 'neuralyzer-masked', data: { messageId: 'u1', masked: 'Email [PERSON_1]' } }]);
+      assert.deepEqual([...marks.masked.entries()], [['Email PRIVATE', 'Email [PERSON_1]']]);
+    });
+  });
+
+  await t.test('overlapping requests for the same prompt emit one mark across resolve orders', async () => {
+    for (const order of ['first', 'second', 'both']) {
+      let scrubs = 0;
+      const g1 = deferred(), g2 = deferred();
+      await withFixture(async (url, options) => {
+        if (url.endsWith('/sessions')) return fakeFetch(url, options);
+        const n = ++scrubs;
+        const body = JSON.parse(options.body);
+        if (n === 1) await g1.promise;
+        if (n === 2) await g2.promise;
+        return Response.json({ text: body.text.replaceAll('PRIVATE', '[PERSON_1]') });
+      }, async f => {
+        f.branch.push({ id: 'u1', type: 'message', message: { role: 'user', content: 'Email PRIVATE' } });
+        const p1 = f.run({ model: 'm', messages: [{ role: 'user', content: 'Email PRIVATE' }] });
+        const p2 = f.run({ model: 'm', messages: [{ role: 'user', content: 'Email PRIVATE' }] });
+        await new Promise(resolve => setImmediate(resolve));
+        if (order === 'first') { g1.resolve(); await p1; g2.resolve(); await p2; }
+        else if (order === 'second') { g2.resolve(); await p2; g1.resolve(); await p1; }
+        else { g1.resolve(); g2.resolve(); await Promise.all([p1, p2]); }
+        assert.deepEqual(f.entries, [{ type: 'neuralyzer-masked', data: { messageId: 'u1', masked: 'Email [PERSON_1]' } }]);
+      });
+    }
+  });
+
+  await t.test('sequential branch switch with fewer user messages still marks the active prompt', async () => {
+    await withFixture(async (url, options) => {
+      if (url.endsWith('/sessions')) return fakeFetch(url, options);
+      const body = JSON.parse(options.body);
+      return Response.json({ text: scrubBoth(body.text) });
+    }, async f => {
+      f.branch.push(
+        { id: 'u1', type: 'message', message: { role: 'user', content: 'Email ALICE' } },
+        { id: 'u2', type: 'message', message: { role: 'user', content: 'Email BOB' } },
+      );
+      await f.run({ model: 'm', messages: [{ role: 'user', content: 'Email ALICE' }, { role: 'user', content: 'Email BOB' }] });
+      f.branch.length = 0;
+      f.branch.push({ id: 'u3', type: 'message', message: { role: 'user', content: 'Email ALICE' } });
+      await f.run({ model: 'm', messages: [{ role: 'user', content: 'Email ALICE' }] });
+      assert.deepEqual(f.entries, [
+        { type: 'neuralyzer-masked', data: { messageId: 'u2', masked: 'Email [PERSON_2]' } },
+        { type: 'neuralyzer-masked', data: { messageId: 'u3', masked: 'Email [PERSON_1]' } },
+      ]);
+      assert.equal(marks.masked.get('Email ALICE'), 'Email [PERSON_1]');
+    });
+  });
+
+  await t.test('unavailable branch still records masked text without messageId', async () => {
+    await withFixture(fakeFetch, async f => {
+      f.failBranch();
+      const result = await f.run({ model: 'm', messages: [{ role: 'user', content: 'Email PRIVATE' }] });
+      assert.equal(result.messages[0].content, 'Email [PERSON_1]');
+      assert.deepEqual(f.entries, [{ type: 'neuralyzer-masked', data: { masked: 'Email [PERSON_1]' } }]);
+      assert.equal(marks.masked.size, 0);
     });
   });
 });

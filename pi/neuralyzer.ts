@@ -242,7 +242,8 @@ type Branch = (
 )[];
 
 function latestUserPrompt(ctx: ExtensionContext): { id: string; text: string } | undefined {
-  const branch = ctx.sessionManager.getBranch() as unknown as Branch;
+  let branch: Branch;
+  try { branch = ctx.sessionManager.getBranch() as unknown as Branch; } catch { return undefined; }
   for (let i = branch.length - 1; i >= 0; i--) {
     const entry = branch[i];
     const text = entry.type === "message" ? userText(entry.message) : undefined;
@@ -585,6 +586,7 @@ export const createNeuralyzer = (hostVersion: () => Promise<string | undefined>)
   // prompt entry ID and the masked text the provider saw, never the original.
   // With a layout extension, the mark and the masked text sit inside the prompt.
   let markedPrompt: string | undefined;
+  let latestPromptKey: string | undefined;
   pi.registerEntryRenderer?.(MASKED, (entry, options, theme) => {
     if (promptMarks.layout) return undefined;
     const masked = entry.data && typeof entry.data === "object" ? (entry.data as ObjectValue).masked : undefined;
@@ -622,6 +624,9 @@ export const createNeuralyzer = (hostVersion: () => Promise<string | undefined>)
           throw Error("Local provider cannot be combined with extension");
         }
       }
+      const promptBefore = latestUserPrompt(ctx);
+      const requestPrompt = lastPrompt(object(event.payload));
+      if (requestPrompt) latestPromptKey = requestPrompt.key;
       active = getLocalSession();
       const id = await active.id;
       if (controls.closed()) throw Error("Pi session closed");
@@ -634,12 +639,13 @@ export const createNeuralyzer = (hostVersion: () => Promise<string | undefined>)
         for (const match of JSON.stringify(result).matchAll(ALIAS)) active.issued.add(match[0]);
         try {
           const before = lastPrompt(object(event.payload)), after = lastPrompt(result);
-          if (before && after && before.key !== markedPrompt && before.text !== after.text) {
-            markedPrompt = before.key;
-            let prompt: { id: string; text: string } | undefined;
-            try { prompt = latestUserPrompt(ctx); } catch { /* No session to point at. */ }
-            if (prompt) promptMarks.masked.set(prompt.text, after.text);
-            pi.appendEntry(MASKED, prompt ? { messageId: prompt.id, masked: after.text } : { masked: after.text });
+          if (before && after && before.key === latestPromptKey && before.key !== markedPrompt && before.text !== after.text) {
+            const prompt = latestUserPrompt(ctx);
+            if (prompt?.id === promptBefore?.id) {
+              markedPrompt = before.key;
+              if (prompt) promptMarks.masked.set(prompt.text, after.text);
+              pi.appendEntry(MASKED, prompt ? { messageId: prompt.id, masked: after.text } : { masked: after.text });
+            }
           }
         } catch { /* Display only; never affects the scrubbed request. */ }
         controls.status(ctx, "On");
