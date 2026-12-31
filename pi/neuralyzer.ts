@@ -1,4 +1,4 @@
-/** Opt in with `pi -e ./pi/neuralyzer.ts`. This is not a Pi sandbox. */
+/** Load with `pi -e ./pi/neuralyzer.ts`; starts off unless paired with `--neuralyzer` or `/neuralyzer`. This is not a Pi sandbox. */
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
