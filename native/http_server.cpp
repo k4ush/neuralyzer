@@ -245,6 +245,7 @@ extern "C" int neuralyzer_http_serve(pf_ctx *model) {
                 else reply(res, {{"text", result}});
             } catch (const SessionMissing &) { fail(res, 404); }
               catch (const LimitExceeded &) { fail(res, 413); }
+              catch (const InvalidInput &) { fail(res, 400); }
               catch (const std::invalid_argument &) { fail(res, 400); }
               catch (...) { fail(res, 500); }
         };

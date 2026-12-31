@@ -69,7 +69,7 @@ bool boundary(const std::string &text, size_t offset) {
 std::string replace(Session &session, const std::string &text, std::vector<Span> spans) {
     for (size_t i = 0; i < text.size(); ++i)
         if (text[i] == '[' && alias_end(text, i) != i)
-            throw std::invalid_argument("literal alias in scrub input");
+            throw InvalidInput("literal alias in scrub input");
     for (const auto &span : spans) {
         if (span.start >= span.end || span.end > text.size() ||
             !boundary(text, span.start) || !boundary(text, span.end))

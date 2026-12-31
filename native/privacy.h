@@ -3,6 +3,7 @@
 #include <chrono>
 #include <functional>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -13,6 +14,9 @@ struct Span {
 
 struct SessionMissing : std::exception {};
 struct LimitExceeded : std::exception {};
+struct InvalidInput : std::invalid_argument {
+    using std::invalid_argument::invalid_argument;
+};
 
 using Detector = std::function<std::vector<Span>(const std::string&)>;
 
