@@ -14,9 +14,14 @@ constexpr size_t max_entries = 4096;
 constexpr size_t max_value_bytes = 1024 * 1024;
 constexpr auto idle_limit = std::chrono::minutes(30);
 
+struct AliasEntry {
+    std::string alias;
+    std::string type;
+};
+
 struct Session {
     Clock::time_point touched;
-    std::unordered_map<std::string, std::string> values;
+    std::unordered_map<std::string, AliasEntry> values;
     std::unordered_map<std::string, std::string> aliases;
     std::map<std::string, size_t> counters;
     size_t value_bytes = 0;
@@ -98,9 +103,9 @@ std::string replace(Session &session, const std::string &text, std::vector<Span>
             std::string alias = "[" + type + "_" + std::to_string(++session.counters[type]) + "]";
             session.value_bytes += value.size();
             session.aliases.emplace(alias, value);
-            it = session.values.emplace(std::move(value), std::move(alias)).first;
+            it = session.values.emplace(std::move(value), AliasEntry{std::move(alias), std::move(type)}).first;
         }
-        output += it->second;
+        output += it->second.alias;
         pos = span.end;
     }
     output.append(text, pos, std::string::npos);
@@ -143,7 +148,7 @@ std::string scrub_text(const Detector &detector, const std::string &text, const 
     auto spans = detector(text);
     // Restored assistant text can appear in a later request without the original
     // context (e.g. an account number without its label). Re-mask known values.
-    for (const auto &[value, alias] : session->values) {
+    for (const auto &[value, entry] : session->values) {
         size_t offset = 0;
         while ((offset = text.find(value, offset)) != std::string::npos) {
             size_t end = offset + value.size();
@@ -151,7 +156,7 @@ std::string scrub_text(const Detector &detector, const std::string &text, const 
             bool right = !word(value.back()) || end == text.size() || !word(text[end]);
             if (!left || !right) { ++offset; continue; }
             if (spans.size() >= 64000) throw LimitExceeded();
-            spans.push_back({offset, end, alias.substr(1, alias.rfind('_') - 1)});
+            spans.push_back({offset, end, entry.type});
             offset = end;
         }
     }
