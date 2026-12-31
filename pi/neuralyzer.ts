@@ -55,7 +55,7 @@ function scrub(text: unknown, scope: RequestScope): Promise<string> {
   return result;
 }
 
-class LostSession extends Error {}
+class LostLocalSession extends Error {}
 
 async function postText(action: "scrub" | "restore", text: string, session: SessionId, signal?: AbortSignal): Promise<string> {
   if ([...text].length > MAX_TEXT) throw Error("Unsupported text");
@@ -64,7 +64,7 @@ async function postText(action: "scrub" | "restore", text: string, session: Sess
     method: "POST", headers: { "Content-Type": "application/json", "X-Neuralyzer-Session": session },
     body: JSON.stringify({ text }), redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   });
-  if (response.status === 404) throw new LostSession();
+  if (response.status === 404) throw new LostLocalSession();
   if (!response.ok || response.redirected) throw Error("Text request failed");
   const result = object(await response.json());
   keys(result, ["text"]);
@@ -305,7 +305,7 @@ function isShortcut(value: unknown): value is Shortcut {
     parts.every(part => ["ctrl", "shift", "alt", "super"].includes(part));
 }
 
-async function createSession(signal?: AbortSignal): Promise<SessionId> {
+async function createLocalSession(signal?: AbortSignal): Promise<SessionId> {
   const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
   const response = await fetch(`${SERVICE_URL}/sessions`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
@@ -318,7 +318,7 @@ async function createSession(signal?: AbortSignal): Promise<SessionId> {
   return result.session as SessionId;
 }
 
-async function dropSession(id: SessionId) {
+async function dropLocalSession(id: SessionId) {
   try {
     await fetch(`${SERVICE_URL}/sessions`, {
       method: "DELETE", headers: { "X-Neuralyzer-Session": id },
@@ -330,7 +330,7 @@ async function dropSession(id: SessionId) {
 // Extension-only requests never share chat's restore map or issued placeholders.
 async function scrubBatch(texts: string[], lease: AbortSignal) {
   const signal = AbortSignal.any([lease, AbortSignal.timeout(60_000)]);
-  const id = await createSession(signal);
+  const id = await createLocalSession(signal);
   try {
     const results: string[] = [];
     for (const text of texts) {
@@ -340,7 +340,7 @@ async function scrubBatch(texts: string[], lease: AbortSignal) {
     signal.throwIfAborted();
     return results;
   } finally {
-    await dropSession(id);
+    await dropLocalSession(id);
   }
 }
 
@@ -574,7 +574,7 @@ type SessionState =
 /** For tests: substitute the host Pi version lookup. */
 export const createNeuralyzer = (hostVersion: () => Promise<string | undefined>) => (pi: ExtensionAPI) => {
   const controls = configureNeuralyzer(pi, hostVersion);
-  let sessionState: SessionState = { kind: "none" };
+  let localSession: SessionState = { kind: "none" };
   // A quiet shield for each prompt that went out masked. The entry stores the
   // prompt entry ID and the masked text the provider saw, never the original.
   // With a layout extension, the mark and the masked text sit inside the prompt.
@@ -585,21 +585,21 @@ export const createNeuralyzer = (hostVersion: () => Promise<string | undefined>)
     return fallbackMark(typeof masked === "string" ? masked : "", options.expanded, theme);
   });
 
-  function getSession(): Extract<SessionState, { kind: "active" }> {
-    if (controls.closed() || sessionState.kind === "closed") throw Error("Session closed");
-    if (sessionState.kind === "lost") throw new LostSession();
-    if (sessionState.kind === "none") {
+  function getLocalSession(): Extract<SessionState, { kind: "active" }> {
+    if (controls.closed() || localSession.kind === "closed") throw Error("Pi session closed");
+    if (localSession.kind === "lost") throw new LostLocalSession();
+    if (localSession.kind === "none") {
       const active: Extract<SessionState, { kind: "active" }> = {
         kind: "active",
-        id: createSession().catch(error => {
-          if (sessionState === active) sessionState = { kind: "none" };
+        id: createLocalSession().catch(error => {
+          if (localSession === active) localSession = { kind: "none" };
           throw error;
         }),
         issued: new Set(),
       };
-      sessionState = active;
+      localSession = active;
     }
-    return sessionState;
+    return localSession;
   }
 
   pi.on("before_provider_request", async (event, ctx) => {
@@ -616,15 +616,15 @@ export const createNeuralyzer = (hostVersion: () => Promise<string | undefined>)
           throw Error("Local provider cannot be combined with extension");
         }
       }
-      active = getSession();
+      active = getLocalSession();
       const id = await active.id;
-      if (controls.closed()) throw Error("Session closed");
+      if (controls.closed()) throw Error("Pi session closed");
       const scope = new AbortController();
       const signal = ctx.signal ? AbortSignal.any([ctx.signal, scope.signal]) : scope.signal;
       const requestScope: RequestScope = { session: id, issued: new Set(active.issued), signal, results: new Map() };
       try {
         const result = await scrubPayload(event.payload, requestScope);
-        if (controls.closed()) throw Error("Session closed");
+        if (controls.closed()) throw Error("Pi session closed");
         for (const match of JSON.stringify(result).matchAll(ALIAS)) active.issued.add(match[0]);
         try {
           const before = lastPrompt(object(event.payload)), after = lastPrompt(result);
@@ -642,13 +642,13 @@ export const createNeuralyzer = (hostVersion: () => Promise<string | undefined>)
         scope.abort();
       }
     } catch (error) {
-      if (error instanceof LostSession && active && sessionState === active) {
-        sessionState = { kind: "lost" };
+      if (error instanceof LostLocalSession && active && localSession === active) {
+        localSession = { kind: "lost" };
       }
       // Pi catches hook exceptions and otherwise sends the original payload.
       try { ctx.abort(); } catch { /* Still replace the original payload. */ }
       controls.status(ctx, "Blocked");
-      if (error instanceof LostSession) {
+      if (error instanceof LostLocalSession) {
         try {
           ctx.ui.notify("Neuralyzer lost its mappings. Start a new Pi session before retrying.", "error");
         } catch { /* A stale UI must not affect the replacement payload. */ }
@@ -658,8 +658,8 @@ export const createNeuralyzer = (hostVersion: () => Promise<string | undefined>)
   });
 
   pi.on("message_end", async (event, ctx) => {
-    if (!controls.enabled() || controls.closed() || sessionState.kind !== "active" || event.message.role !== "assistant") return;
-    const active = sessionState;
+    if (!controls.enabled() || controls.closed() || localSession.kind !== "active" || event.message.role !== "assistant") return;
+    const active = localSession;
     try {
       const id = await active.id;
       const message = event.message;
@@ -684,12 +684,12 @@ export const createNeuralyzer = (hostVersion: () => Promise<string | undefined>)
     try {
       if (ctx.mode === "tui") ctx.ui.setStatus("priority:neuralyzer", undefined);
     } catch { /* Session UI already disposed. */ }
-    const pending = sessionState.kind === "active" ? sessionState.id : undefined;
-    sessionState = { kind: "closed" };
+    const pending = localSession.kind === "active" ? localSession.id : undefined;
+    localSession = { kind: "closed" };
     if (!pending) return;
     try {
       const id = await pending;
-      await dropSession(id);
+      await dropLocalSession(id);
     } catch { /* The server also expires idle sessions. */ }
   });
 };
