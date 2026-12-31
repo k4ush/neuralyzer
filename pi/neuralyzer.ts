@@ -10,6 +10,10 @@ const INVALID = Object.freeze({});
 const MAX_TEXT = 32_000;
 const ALIAS = /\[[A-Z][A-Z_]*_[1-9][0-9]*\]/g;
 
+function splitAliases(text: string): { parts: string[]; aliases: string[] } {
+  return { parts: text.split(ALIAS), aliases: [...text.matchAll(ALIAS)].map(match => match[0]) };
+}
+
 function object(value: unknown): ObjectValue {
   if (value === null || typeof value !== "object" || Array.isArray(value) || Object.getPrototypeOf(value) !== Object.prototype) throw Error("Unsupported object");
   return value as ObjectValue;
@@ -33,8 +37,7 @@ function scrub(text: unknown, scope: RequestScope): Promise<string> {
   const existing = scope.results.get(text);
   if (existing) return existing;
   if ([...text].length > MAX_TEXT) throw Error("Unsupported text");
-  const parts = text.split(ALIAS);
-  const aliases = [...text.matchAll(ALIAS)].map(match => match[0]);
+  const { parts, aliases } = splitAliases(text);
   if (aliases.some(alias => !scope.issued.has(alias))) throw Error("Unknown alias");
   const run = async () => {
     let result = "";
@@ -660,8 +663,7 @@ export const createNeuralyzer = (hostVersion: () => Promise<string | undefined>)
       const message = event.message;
       const content = await Promise.all(message.content.map(async block => {
         if (block.type !== "text") return block;
-        const parts = block.text.split(ALIAS);
-        const aliases = [...block.text.matchAll(ALIAS)].map(match => match[0]);
+        const { parts, aliases } = splitAliases(block.text);
         let text = parts[0];
         for (let i = 0; i < aliases.length; i++) {
           text += (active.issued.has(aliases[i]) ? await postText("restore", aliases[i], id, ctx.signal) : aliases[i]) + parts[i + 1];
