@@ -16,9 +16,9 @@ template <typename E, typename F> void rejects(F fn) {
 }
 
 int main() {
-    std::string id = create_session();
-    std::string other = create_session();
-    assert(std::regex_match(id, std::regex("[0-9a-f]{64}")) && id != other);
+    SessionId id = create_session();
+    SessionId other = create_session();
+    assert(std::regex_match(id.str(), std::regex("[0-9a-f]{64}")) && id != other);
     detected = {{6, 11, "person"}, {0, 5, "PERSON"}, {12, 25, "email"}};
     assert(scrub_text(fake_detect, "Alice Alice a@example.com", id) ==
            "[PERSON_1] [PERSON_1] [EMAIL_1]");
@@ -32,7 +32,7 @@ int main() {
     assert(scrub_text(fake_detect, "Send to 123", id) == "Send to [ACCOUNT_1]");
     assert(scrub_text(fake_detect, "Send to 123", other) == "Send to 123");
     {
-        std::string wb = create_session();
+        SessionId wb = create_session();
         detected = {{0, 3, "account"}};
         assert(scrub_text(fake_detect, "123", wb) == "[ACCOUNT_1]");
         detected = {{0, 4, "person"}};
@@ -100,7 +100,7 @@ int main() {
     assert(restore_text("ok", idle, t0) == "ok");
     assert(!expire_sessions(t0 + std::chrono::minutes(30)));
     rejects<SessionMissing>([&] { restore_text("expired", idle, t0 + std::chrono::minutes(30)); });
-    std::vector<std::string> ids;
+    std::vector<SessionId> ids;
     for (int i = 0; i < 128; ++i) ids.push_back(create_session());
     rejects<LimitExceeded>([] { create_session(); });
     for (const auto &s : ids) drop_session(s);
