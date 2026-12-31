@@ -518,7 +518,7 @@ function configureNeuralyzer(pi: ExtensionAPI, hostVersion: () => Promise<string
       if (selection === "Off" && isEnabled(protection)) {
         const confirmed = await ctx.ui.confirm("Turn Neuralyzer off for this session?",
           "Your provider may receive original messages, restored names and tool results from earlier turns.");
-        if (!confirmed || !idle() || isLocked(protection)) return;
+        if (!confirmed || !idle() || isLocked(protection) || !isEnabled(protection)) return;
         protection = { kind: "off" };
         publish(ctx, "off");
         renderStatus(ctx);

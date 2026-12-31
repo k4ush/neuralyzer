@@ -403,3 +403,21 @@ test('/neuralyzer respects --neuralyzer set while its dialog is open', async t =
     assert.equal(f.aborted, true);
   });
 });
+
+test('/neuralyzer preserves unsupported state if session_start resolves during Off confirm', async t => {
+  const f = fixture(t, { locked: false, version: '1.0.0' });
+  f.choose('Off');
+  f.confirm(true);
+  f.onConfirm(() => f.start());
+  await f.command();
+  assert.equal(f.confirms, 1);
+  assert.equal(guardV1(f.pi, f.ctx).mode, 'off');
+  assert.equal(f.statuses.at(-1)?.text, undefined);
+  assert.deepEqual(f.notices, []);
+  f.choose('On');
+  await f.command();
+  assert.equal(guardV1(f.pi, f.ctx).mode, 'off');
+  assert.deepEqual(f.notices, ['Neuralyzer needs Pi 1.12.0 or later (found 1.0.0). Neuralyzer stays off.']);
+  assert.equal(f.calls.filter(call => call.url.endsWith('/health')).length, 0);
+  assert.equal(await f.request(), undefined);
+});
