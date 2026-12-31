@@ -1,12 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { randomUUID } from 'node:crypto';
 import neuralyzer from './neuralyzer.ts';
-process.env.PI_CODING_AGENT_DIR = '.local/test-agent';
 
 const ID = 'a'.repeat(64);
 function fixture(fetchImpl) {
   const handlers = {};
+  const previousDir = process.env.PI_CODING_AGENT_DIR;
   const originalFetch = globalThis.fetch;
+  process.env.PI_CODING_AGENT_DIR = join(tmpdir(), `neuralyzer-absent-${randomUUID()}`);
   globalThis.fetch = fetchImpl;
   const entries = [], renderers = {};
   let failEntry = false;
@@ -30,7 +34,11 @@ function fixture(fetchImpl) {
     end: message => handlers.message_end({ message }, ctx),
     shutdown: () => handlers.session_shutdown({}, ctx),
     aborted: () => aborted,
-    restore() { globalThis.fetch = originalFetch; },
+    restore() {
+      globalThis.fetch = originalFetch;
+      if (previousDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+      else process.env.PI_CODING_AGENT_DIR = previousDir;
+    },
   };
 }
 
