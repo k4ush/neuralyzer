@@ -1,9 +1,12 @@
 namespace native
 
-// C ABI: int detector_start(void), int detector_process(const uint8_t *, size_t),
-// void detector_stop(void). Start owns configuration and model state. Process must
-// not retain the request bytes; it writes and flushes one response line to stdout.
-// Start and process return 0 on success; diagnostics must not expose request text.
+// C ABI: int detector_start(void), int detector_server_mode(void),
+// int detector_serve(void), int detector_process(const uint8_t *, size_t),
+// void detector_stop(void). Start owns configuration and model state.
+// detector_server_mode selects HTTP server mode when NEURALYZER_SERVE is set.
+// Process must not retain the request bytes; it writes and flushes one response
+// line to stdout. Start, serve, and process return 0 on success; diagnostics
+// must not expose request text.
 extern service Detector {
     fn start() -> i32 = "detector_start";
     fn server_mode() -> i32 = "detector_server_mode";
