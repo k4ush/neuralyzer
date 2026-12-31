@@ -19,29 +19,33 @@ function keys(value: ObjectValue, allowed: string[]) {
 }
 
 // The model processes one input at a time. Queue distinct strings once per request.
-const queues = new WeakMap<AbortSignal, { session: string; issued: Set<string>; results: Map<string, Promise<string>>; tail?: Promise<string> }>();
+type RequestScope = {
+  session: string;
+  issued: ReadonlySet<string>;
+  signal: AbortSignal;
+  results: Map<string, Promise<string>>;
+  tail?: Promise<string>;
+};
 
-function scrub(text: unknown, signal?: AbortSignal): Promise<string> {
-  if (typeof text !== "string" || !signal) throw Error("Missing request scope");
-  const queue = queues.get(signal);
-  if (!queue) throw Error("Expired request");
-  const existing = queue.results.get(text);
+function scrub(text: unknown, scope: RequestScope): Promise<string> {
+  if (typeof text !== "string") throw Error("Unsupported text");
+  const existing = scope.results.get(text);
   if (existing) return existing;
   if ([...text].length > MAX_TEXT) throw Error("Unsupported text");
   const parts = text.split(ALIAS);
   const aliases = [...text.matchAll(ALIAS)].map(match => match[0]);
-  if (aliases.some(alias => !queue.issued.has(alias))) throw Error("Unknown alias");
+  if (aliases.some(alias => !scope.issued.has(alias))) throw Error("Unknown alias");
   const run = async () => {
     let result = "";
     for (let i = 0; i < parts.length; i++) {
-      if (parts[i]) result += await postText("scrub", parts[i], queue.session, signal);
+      if (parts[i]) result += await postText("scrub", parts[i], scope.session, scope.signal);
       if (i < aliases.length) result += aliases[i];
     }
     return result;
   };
-  const result = queue.tail ? queue.tail.then(run) : run();
-  queue.results.set(text, result);
-  queue.tail = result;
+  const result = scope.tail ? scope.tail.then(run) : run();
+  scope.results.set(text, result);
+  scope.tail = result;
   return result;
 }
 
@@ -63,94 +67,94 @@ async function postText(action: "scrub" | "restore", text: string, session: stri
 }
 
 // Identifiers and schema constraints must not be changed: references and tool dispatch depend on them.
-async function identifier(value: unknown, signal?: AbortSignal): Promise<string> {
-  if (typeof value !== "string" || await scrub(value, signal) !== value) throw Error("Unsafe identifier");
+async function identifier(value: unknown, scope: RequestScope): Promise<string> {
+  if (typeof value !== "string" || await scrub(value, scope) !== value) throw Error("Unsafe identifier");
   return value;
 }
 
-async function json(value: unknown, signal: AbortSignal | undefined, schema = false, depth = 0): Promise<unknown> {
+async function json(value: unknown, scope: RequestScope, schema = false, depth = 0): Promise<unknown> {
   if (depth > 64) throw Error("JSON too deep");
-  if (typeof value === "string") return schema ? identifier(value, signal) : scrub(value, signal);
+  if (typeof value === "string") return schema ? identifier(value, scope) : scrub(value, scope);
   if (value === null || typeof value === "boolean") return value;
   if (typeof value === "number") throw Error("Unsafe numeric value");
-  if (Array.isArray(value)) return Promise.all(value.map(item => json(item, signal, schema, depth + 1)));
+  if (Array.isArray(value)) return Promise.all(value.map(item => json(item, scope, schema, depth + 1)));
   const source = object(value);
   const entries = await Promise.all(Object.entries(source).map(async ([key, item]) => {
-    await identifier(key, signal);
-    return [key, schema && typeof item === "string" && (key === "description" || key === "title") ? await scrub(item, signal) : await json(item, signal, schema, depth + 1)] as const;
+    await identifier(key, scope);
+    return [key, schema && typeof item === "string" && (key === "description" || key === "title") ? await scrub(item, scope) : await json(item, scope, schema, depth + 1)] as const;
   }));
   return Object.fromEntries(entries);
 }
 
-async function content(value: unknown, signal?: AbortSignal): Promise<unknown> {
-  if (typeof value === "string") return scrub(value, signal);
+async function content(value: unknown, scope: RequestScope): Promise<unknown> {
+  if (typeof value === "string") return scrub(value, scope);
   if (!Array.isArray(value)) throw Error("Unsupported content");
   return Promise.all(value.map(async entry => {
     const block = object(entry);
     if (block.type === "text" || block.type === "input_text" || block.type === "output_text") {
       keys(block, ["type", "text"]);
-      return { ...block, text: await scrub(block.text, signal) };
+      return { ...block, text: await scrub(block.text, scope) };
     }
     if (block.type === "tool_result") {
       keys(block, ["type", "tool_use_id", "content", "is_error"]);
-      await identifier(block.tool_use_id, signal);
+      await identifier(block.tool_use_id, scope);
       if (block.is_error !== undefined && typeof block.is_error !== "boolean") throw Error("Unsupported tool result");
-      return { ...block, content: await content(block.content, signal) };
+      return { ...block, content: await content(block.content, scope) };
     }
     throw Error("Unsupported content block");
   }));
 }
 
-async function toolCall(value: unknown, signal?: AbortSignal): Promise<ObjectValue> {
+async function toolCall(value: unknown, scope: RequestScope): Promise<ObjectValue> {
   const call = object(value);
   keys(call, ["id", "type", "function"]);
   if (call.type !== "function") throw Error("Unsupported tool call");
-  await identifier(call.id, signal);
+  await identifier(call.id, scope);
   const fn = object(call.function);
   keys(fn, ["name", "arguments"]);
-  await identifier(fn.name, signal);
+  await identifier(fn.name, scope);
   if (typeof fn.arguments !== "string" || fn.arguments.length > MAX_TEXT) throw Error("Unsupported arguments");
   const args = object(JSON.parse(fn.arguments));
-  return { ...call, function: { ...fn, arguments: JSON.stringify(await json(args, signal)) } };
+  return { ...call, function: { ...fn, arguments: JSON.stringify(await json(args, scope)) } };
 }
 
-async function tool(value: unknown, signal?: AbortSignal): Promise<ObjectValue> {
+async function tool(value: unknown, scope: RequestScope): Promise<ObjectValue> {
   const entry = object(value);
   keys(entry, ["type", "function"]);
   if (entry.type !== "function") throw Error("Unsupported tool");
   const fn = object(entry.function);
   keys(fn, ["name", "description", "parameters", "strict"]);
-  await identifier(fn.name, signal);
+  await identifier(fn.name, scope);
   if (fn.strict !== undefined && typeof fn.strict !== "boolean") throw Error("Unsupported strict mode");
   const result = { ...fn };
-  if (fn.description !== undefined) result.description = await scrub(fn.description, signal);
-  if (fn.parameters !== undefined) result.parameters = await json(object(fn.parameters), signal, true);
+  if (fn.description !== undefined) result.description = await scrub(fn.description, scope);
+  if (fn.parameters !== undefined) result.parameters = await json(object(fn.parameters), scope, true);
   return { ...entry, function: result };
 }
 
-async function message(value: unknown, signal?: AbortSignal): Promise<ObjectValue> {
+async function message(value: unknown, scope: RequestScope): Promise<ObjectValue> {
   const msg = object(value);
   if (msg.type === "function_call_output") {
     keys(msg, ["type", "call_id", "output"]);
-    await identifier(msg.call_id, signal);
-    return { ...msg, output: await content(msg.output, signal) };
+    await identifier(msg.call_id, scope);
+    return { ...msg, output: await content(msg.output, scope) };
   }
   keys(msg, ["role", "content", "type", "tool_call_id", "name", "tool_calls", "reasoning_content", "reasoning"]);
   if (typeof msg.role !== "string" || !["system", "developer", "user", "assistant", "tool"].includes(msg.role)) throw Error("Unsupported role");
   if (msg.type !== undefined && msg.type !== "message") throw Error("Unsupported message");
-  for (const key of ["tool_call_id", "name"]) if (msg[key] !== undefined) await identifier(msg[key], signal);
+  for (const key of ["tool_call_id", "name"]) if (msg[key] !== undefined) await identifier(msg[key], scope);
   const result = { ...msg };
   if (msg.content === null && msg.role === "assistant" && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) result.content = null;
-  else result.content = await content(msg.content, signal);
+  else result.content = await content(msg.content, scope);
   if (msg.tool_calls !== undefined) {
     if (msg.role !== "assistant" || !Array.isArray(msg.tool_calls) || !msg.tool_calls.length) throw Error("Unsupported tool calls");
-    result.tool_calls = await Promise.all(msg.tool_calls.map(call => toolCall(call, signal)));
+    result.tool_calls = await Promise.all(msg.tool_calls.map(call => toolCall(call, scope)));
   }
-  for (const key of ["reasoning_content", "reasoning"]) if (msg[key] !== undefined) result[key] = await scrub(msg[key], signal);
+  for (const key of ["reasoning_content", "reasoning"]) if (msg[key] !== undefined) result[key] = await scrub(msg[key], scope);
   return result;
 }
 
-async function sanitize(payload: unknown, signal?: AbortSignal): Promise<ObjectValue> {
+async function sanitize(payload: unknown, scope: RequestScope): Promise<ObjectValue> {
   const request = object(payload);
   keys(request, ["model", "messages", "input", "system", "instructions", "max_tokens", "max_completion_tokens", "temperature", "top_p", "stream", "store", "stream_options", "tools", "tool_choice", "prompt_cache_key", "prompt_cache_retention", "reasoning_effort"]);
   // Pi and the provider config set these, not the conversation. A lone model ID
@@ -171,13 +175,13 @@ async function sanitize(payload: unknown, signal?: AbortSignal): Promise<ObjectV
   if ((request.messages === undefined) === (request.input === undefined)) throw Error("Unsupported request");
   const field = request.messages === undefined ? "input" : "messages";
   if (!Array.isArray(request[field])) throw Error("Unsupported messages");
-  const result = { ...request, [field]: await Promise.all(request[field].map(item => message(item, signal))) };
+  const result = { ...request, [field]: await Promise.all(request[field].map(item => message(item, scope))) };
   if (request.tools !== undefined) {
     if (!Array.isArray(request.tools)) throw Error("Unsupported tools");
-    result.tools = await Promise.all(request.tools.map(item => tool(item, signal)));
+    result.tools = await Promise.all(request.tools.map(item => tool(item, scope)));
   }
-  if (request.system !== undefined) result.system = await content(request.system, signal);
-  if (request.instructions !== undefined) result.instructions = await scrub(request.instructions, signal);
+  if (request.system !== undefined) result.system = await content(request.system, scope);
+  if (request.instructions !== undefined) result.instructions = await scrub(request.instructions, scope);
   return result;
 }
 
@@ -588,9 +592,9 @@ export const createNeuralyzer = (hostVersion: () => Promise<string | undefined>)
       if (controls.closed()) throw Error("Session closed");
       const scope = new AbortController();
       const signal = ctx.signal ? AbortSignal.any([ctx.signal, scope.signal]) : scope.signal;
-      queues.set(signal, { session: id, issued: new Set(issued), results: new Map() });
+      const requestScope: RequestScope = { session: id, issued: new Set(issued), signal, results: new Map() };
       try {
-        const result = await sanitize(event.payload, signal);
+        const result = await sanitize(event.payload, requestScope);
         if (controls.closed()) throw Error("Session closed");
         for (const match of JSON.stringify(result).matchAll(ALIAS)) issued.add(match[0]);
         try {
@@ -606,7 +610,6 @@ export const createNeuralyzer = (hostVersion: () => Promise<string | undefined>)
         controls.status(ctx, "On");
         return result;
       } finally {
-        queues.delete(signal);
         scope.abort();
       }
     } catch (error) {
