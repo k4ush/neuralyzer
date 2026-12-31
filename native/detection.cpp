@@ -248,13 +248,13 @@ std::vector<Span> model_spans(const pf::ner::label_table& table, const std::vect
     struct Covered {};
     using TokenState = std::variant<Unscored, Weak, Covered>;
     std::vector<TokenState> state(tokens, Unscored{});
-    auto add_label = [&](size_t first, size_t last, std::string kind) {
+    auto add_label = [&](size_t first, size_t last, std::string label_name) {
         size_t start = static_cast<size_t>(offsets[2 * first]), end = static_cast<size_t>(offsets[2 * last + 1]);
         if (start >= end || end > text.size()) throw std::runtime_error("invalid model span");
         // o200k folds the leading space into the token.
         while (start < end && static_cast<unsigned char>(text[start]) <= ' ') ++start;
         while (end > start && static_cast<unsigned char>(text[end - 1]) <= ' ') --end;
-        if (start < end) spans.push_back({start, end, std::move(kind)});
+        if (start < end) spans.push_back({start, end, std::move(label_name)});
         for (size_t t = first; t <= last; ++t) state[t] = Covered{};
     };
     auto add = [&](size_t first, size_t last, int category) {

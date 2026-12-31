@@ -16,7 +16,7 @@ constexpr auto idle_limit = std::chrono::minutes(30);
 
 struct AliasEntry {
     std::string alias;
-    std::string type;
+    std::string label;
 };
 
 struct Session {
@@ -55,7 +55,7 @@ size_t alias_end(const std::string &text, size_t start) {
     return i + 1;
 }
 
-std::string type_name(const std::string &label) {
+std::string normalized_label(const std::string &label) {
     std::string result;
     for (unsigned char c : label) {
         if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
@@ -99,11 +99,11 @@ std::string replace(Session &session, const std::string &text, std::vector<Span>
         if (it == session.values.end()) {
             if (session.values.size() >= max_entries || value.size() > max_value_bytes - session.value_bytes)
                 throw LimitExceeded();
-            std::string type = type_name(span.label);
-            std::string alias = "[" + type + "_" + std::to_string(++session.counters[type]) + "]";
+            std::string label = normalized_label(span.label);
+            std::string alias = "[" + label + "_" + std::to_string(++session.counters[label]) + "]";
             session.value_bytes += value.size();
             session.aliases.emplace(alias, value);
-            it = session.values.emplace(std::move(value), AliasEntry{std::move(alias), std::move(type)}).first;
+            it = session.values.emplace(std::move(value), AliasEntry{std::move(alias), std::move(label)}).first;
         }
         output += it->second.alias;
         pos = span.end;
@@ -156,7 +156,7 @@ std::string scrub_text(const Detector &detector, const std::string &text, const 
             bool right = !word(value.back()) || end == text.size() || !word(text[end]);
             if (!left || !right) { ++offset; continue; }
             if (spans.size() >= 64000) throw LimitExceeded();
-            spans.push_back({offset, end, entry.type});
+            spans.push_back({offset, end, entry.label});
             offset = end;
         }
     }
