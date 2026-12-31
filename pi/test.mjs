@@ -671,3 +671,69 @@ test('stale prompt completion does not corrupt newer prompt marks or duplicate e
     });
   });
 });
+
+test('userText and lastPrompt ignore non-string block.text', async t => {
+  const marks = globalThis[Symbol.for('@pi-kaush/pi-neuralyzer/prompt-marks.v1')];
+  const deferred = () => { let resolve; return { promise: new Promise(r => { resolve = r; }), resolve }; };
+
+  const userCases = [
+    {
+      name: 'missing text block without earlier prompt',
+      branch: [{ id: 'u_bad', type: 'message', message: { role: 'user', content: [{ type: 'text' }] } }],
+      expectedEntries: [{ type: 'neuralyzer-masked', data: { masked: 'Email [PERSON_1]' } }],
+      expectedMarks: [],
+    },
+    {
+      name: 'object text block falls back to earlier valid prompt',
+      branch: [
+        { id: 'u1', type: 'message', message: { role: 'user', content: 'Email PRIVATE' } },
+        { id: 'u_bad', type: 'message', message: { role: 'user', content: [{ type: 'text', text: { nested: true } }] } },
+      ],
+      expectedEntries: [{ type: 'neuralyzer-masked', data: { messageId: 'u1', masked: 'Email [PERSON_1]' } }],
+      expectedMarks: [['Email PRIVATE', 'Email [PERSON_1]']],
+    },
+    {
+      name: 'mixed valid and malformed text blocks keep only string text',
+      branch: [{ id: 'u_mix', type: 'message', message: { role: 'user', content: [{ type: 'text', text: 'Email ' }, { type: 'text', text: 42 }, { type: 'text', text: 'PRIVATE' }] } }],
+      expectedEntries: [{ type: 'neuralyzer-masked', data: { messageId: 'u_mix', masked: 'Email [PERSON_1]' } }],
+      expectedMarks: [['Email PRIVATE', 'Email [PERSON_1]']],
+    },
+    {
+      name: 'valid multi-block with non-text block preserves text',
+      branch: [{ id: 'u_ok', type: 'message', message: { role: 'user', content: [{ type: 'text', text: 'Email ' }, { type: 'image' }, { type: 'text', text: 'PRIVATE' }] } }],
+      expectedEntries: [{ type: 'neuralyzer-masked', data: { messageId: 'u_ok', masked: 'Email [PERSON_1]' } }],
+      expectedMarks: [['Email PRIVATE', 'Email [PERSON_1]']],
+    },
+  ];
+  for (const c of userCases) await t.test(c.name, async () => {
+    await withFixture(fakeFetch, async f => {
+      f.branch.push(...c.branch);
+      const result = await f.run({ model: 'm', messages: [{ role: 'user', content: 'Email PRIVATE' }] });
+      assert.equal(result.messages[0].content, 'Email [PERSON_1]');
+      assert.deepEqual(f.entries, c.expectedEntries);
+      assert.deepEqual([...marks.masked.entries()], c.expectedMarks);
+    });
+  });
+
+  for (const block of [{ type: 'text' }, { type: 'input_text' }, { type: 'text', text: {} }, { type: 'input_text', text: 42 }]) {
+    await t.test(`malformed request ${JSON.stringify(block)} does not clobber concurrent latestPromptKey`, async () => {
+      const gate = deferred();
+      let scrubs = 0;
+      await withFixture(async (url, options) => {
+        if (url.endsWith('/sessions')) return fakeFetch(url, options);
+        if (++scrubs === 1) await gate.promise;
+        return fakeFetch(url, options);
+      }, async f => {
+        f.branch.push({ id: 'u1', type: 'message', message: { role: 'user', content: 'Email PRIVATE' } });
+        const p1 = f.run({ model: 'm', messages: [{ role: 'user', content: 'Email PRIVATE' }] });
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(await f.run({ model: 'm', messages: [{ role: 'user', content: [block] }] }), {});
+        assert.equal(f.aborted(), true);
+        gate.resolve();
+        await p1;
+        assert.deepEqual(f.entries, [{ type: 'neuralyzer-masked', data: { messageId: 'u1', masked: 'Email [PERSON_1]' } }]);
+        assert.deepEqual([...marks.masked.entries()], [['Email PRIVATE', 'Email [PERSON_1]']]);
+      });
+    });
+  }
+});

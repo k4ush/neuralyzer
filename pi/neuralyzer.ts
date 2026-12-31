@@ -204,8 +204,9 @@ function lastPrompt(payload: ObjectValue): { key: string; text: string } | undef
     if (typeof content === "string") text = content;
     else if (Array.isArray(content)) {
       const parts = content.filter(block => block && typeof block === "object" &&
-        ((block as ObjectValue).type === "text" || (block as ObjectValue).type === "input_text"));
-      if (parts.length) text = parts.map(block => String((block as ObjectValue).text)).join("\n");
+        ((block as ObjectValue).type === "text" || (block as ObjectValue).type === "input_text") &&
+        typeof (block as ObjectValue).text === "string");
+      if (parts.length) text = parts.map(block => (block as ObjectValue).text as string).join("\n");
     }
     return text === undefined ? undefined : { key: `${users}:${text}`, text };
   }
@@ -231,8 +232,10 @@ function userText(message: unknown): string | undefined {
   const content = (message as ObjectValue).content;
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return;
-  return content.filter(block => block && typeof block === "object" && (block as ObjectValue).type === "text")
-    .map(block => String((block as ObjectValue).text)).join("");
+  return content.filter(block => block && typeof block === "object" &&
+    (block as ObjectValue).type === "text" &&
+    typeof (block as ObjectValue).text === "string")
+    .map(block => (block as ObjectValue).text as string).join("");
 }
 
 type Branch = (

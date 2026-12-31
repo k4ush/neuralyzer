@@ -317,6 +317,30 @@ test('a resumed session restores which prompts went out masked', async t => {
   assert.equal(marks.masked.has('Unmasked prompt'), false);
 });
 
+test('a resumed session ignores non-string block.text in userText', async t => {
+  const f = fixture(t);
+  f.ctx.sessionManager.getBranch = () => [
+    { id: 'u_missing', type: 'message', message: { role: 'user', content: [{ type: 'text' }] } },
+    { id: 'e_missing', type: 'custom', customType: 'neuralyzer-masked', data: { messageId: 'u_missing', masked: 'M1' } },
+    { id: 'u_obj', type: 'message', message: { role: 'user', content: [{ type: 'text', text: {} }] } },
+    { id: 'e_obj', type: 'custom', customType: 'neuralyzer-masked', data: { messageId: 'u_obj', masked: 'M2' } },
+    { id: 'u_null', type: 'message', message: { role: 'user', content: [{ type: 'text', text: null }] } },
+    { id: 'e_null', type: 'custom', customType: 'neuralyzer-masked', data: { messageId: 'u_null', masked: 'M3' } },
+    { id: 'u_mixed', type: 'message', message: { role: 'user', content: [{ type: 'text', text: 'Hi ' }, { type: 'text' }, { type: 'text', text: 'PRIVATE' }] } },
+    { id: 'e_mixed', type: 'custom', customType: 'neuralyzer-masked', data: { messageId: 'u_mixed', masked: 'Hi [PERSON_1]' } },
+    { id: 'u_ok', type: 'message', message: { role: 'user', content: [{ type: 'text', text: 'Ok ' }, { type: 'image' }, { type: 'text', text: 'PRIVATE' }] } },
+    { id: 'e_ok', type: 'custom', customType: 'neuralyzer-masked', data: { messageId: 'u_ok', masked: 'Ok [PERSON_1]' } },
+    { id: 'u_input', type: 'message', message: { role: 'user', content: [{ type: 'input_text', text: 'Ignored' }] } },
+    { id: 'e_input', type: 'custom', customType: 'neuralyzer-masked', data: { messageId: 'u_input', masked: 'M_IN' } },
+  ];
+  await f.start('resume');
+  const marks = globalThis[Symbol.for('@pi-kaush/pi-neuralyzer/prompt-marks.v1')];
+  assert.deepEqual([...marks.masked.entries()], [
+    ['Hi PRIVATE', 'Hi [PERSON_1]'],
+    ['Ok PRIVATE', 'Ok [PERSON_1]'],
+  ]);
+});
+
 test('session_start clears prior prompt marks while preserving reference, version, layout, and new branch marks', async t => {
   const marks = globalThis[Symbol.for('@pi-kaush/pi-neuralyzer/prompt-marks.v1')];
   const cases = [
