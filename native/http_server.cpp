@@ -237,7 +237,6 @@ extern "C" int neuralyzer_http_serve(pf_ctx *model) {
                 std::string result;
                 {
                     std::lock_guard<std::mutex> lock(model_mutex);
-                    expire_sessions();
                     result = req.path == "/restore" ? restore_text(text, *id) : scrub_text(model, text, id);
                 }
                 if (req.path == "/v1/chat/completions") chat_reply(res, result, stream);
@@ -256,7 +255,6 @@ extern "C" int neuralyzer_http_serve(pf_ctx *model) {
             if (!id || !valid_session(*id)) { fail(res, 404); return; }
             try {
                 std::lock_guard<std::mutex> lock(model_mutex);
-                expire_sessions();
                 drop_session(*id);
                 res.status = 204;
             } catch (const SessionMissing &) { fail(res, 404); }

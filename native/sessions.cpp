@@ -136,6 +136,7 @@ void drop_session(const std::string &id) {
 }
 
 std::string scrub_text(pf_ctx *ctx, const std::string &text, const std::optional<std::string> &id) {
+    if (!id) expire_sessions();
     Session ephemeral;
     Session *session = id ? &find_session(*id) : &ephemeral;
     auto spans = detect(ctx, text);
