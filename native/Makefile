@@ -31,3 +31,5 @@ test:
 	$(LOCAL)/session_test
 	clang++ $(FLAGS) detection.cpp detection_test.cpp $(LIBS) $(FRAMEWORKS) -o $(LOCAL)/detection_test
 	$(LOCAL)/detection_test
+	clang -O2 -I$(LOCAL)/engine/include detector.c detector_test.c -o $(LOCAL)/detector_test
+	$(LOCAL)/detector_test
