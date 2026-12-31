@@ -139,6 +139,7 @@ test('protected runs reject missing, mismatched and virtual destinations', async
     request({ configured: 'other/model' }),
     request({ model: { ...model, baseUrl: 'http://127.0.0.1:8787/v1' } }),
     request({ model: { ...model, baseUrl: 'http://localhost:8787/v1' } }),
+    request({ model: { ...model, baseUrl: 'file:///tmp/x' } }),
   ]) await blocked(g, input);
 });
 
@@ -177,6 +178,21 @@ test('duplicate opaque IDs block the whole run', async t => {
   const f = await enabled(t);
   const g = guardV1(f.pi, f.ctx);
   await blocked(g, request({ items: [items[0], items[0]] }));
+});
+
+test('empty, non-array, and malformed field items block the whole run', async t => {
+  const f = await enabled(t);
+  const g = guardV1(f.pi, f.ctx);
+  const callsBefore = f.calls.length;
+  for (const bad of [
+    null,
+    [],
+    [{ id: 'a', text: 'x', extra: 1 }],
+    [{ id: 'a/b', text: 'x' }],
+    [{ id: 'a'.repeat(65), text: 'x' }],
+    [{ id: 'a', text: 42 }],
+  ]) await blocked(g, request({ items: bad }));
+  assert.equal(f.calls.length, callsBefore);
 });
 
 test('reload revokes captured guards, including retries and in-flight work', async t => {
