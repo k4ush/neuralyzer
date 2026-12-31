@@ -8,7 +8,7 @@ import { createNeuralyzer } from './neuralyzer.ts';
 // Stand in for a verified Pi host.
 const neuralyzer = createNeuralyzer(async () => '1.12.0');
 
-function fixture(t, { locked = false, shortcut, ready = true, visibility, version = '1.12.0' } = {}) {
+function fixture(t, { locked = false, shortcut, config, ready = true, visibility, version = '1.12.0' } = {}) {
   const previousStatus = process.env.NEURALYZER_STATUS;
   if (visibility === undefined) delete process.env.NEURALYZER_STATUS;
   else process.env.NEURALYZER_STATUS = visibility;
@@ -19,7 +19,8 @@ function fixture(t, { locked = false, shortcut, ready = true, visibility, versio
   const local = resolve('.local');
   mkdirSync(local, { recursive: true });
   const agentDir = mkdtempSync(join(local, 'neuralyzer-test-'));
-  if (shortcut) writeFileSync(join(agentDir, 'neuralyzer.json'), JSON.stringify({ shortcut }));
+  if (config !== undefined) writeFileSync(join(agentDir, 'neuralyzer.json'), config);
+  else if (shortcut) writeFileSync(join(agentDir, 'neuralyzer.json'), JSON.stringify({ shortcut }));
   const previousDir = process.env.PI_CODING_AGENT_DIR;
   const previousFetch = globalThis.fetch;
   process.env.PI_CODING_AGENT_DIR = agentDir;
@@ -252,6 +253,26 @@ test('/neuralyzer only opens in an idle TUI with no pending messages', async t =
 test('registers the optional shortcut from the isolated Pi agent directory', async t => {
   const f = fixture(t, { shortcut: 'ctrl+shift+y' });
   assert.deepEqual(Object.keys(f.shortcuts), ['ctrl+shift+y']);
+});
+
+test('ignores malformed or invalid neuralyzer.json shortcut configs without crashing', async t => {
+  for (const [name, config] of [
+    ['malformed JSON', '{'],
+    ['invalid shortcut', JSON.stringify({ shortcut: 'bad' })],
+    ['duplicate modifier', JSON.stringify({ shortcut: 'ctrl+ctrl+y' })],
+    ['non-string shortcut', JSON.stringify({ shortcut: 42 })],
+  ]) await t.test(name, async t => {
+    const warnings = [];
+    const originalWarn = console.warn;
+    console.warn = (...args) => warnings.push(args.join(' '));
+    t.after(() => { console.warn = originalWarn; });
+    const f = fixture(t, { config });
+    assert.deepEqual(Object.keys(f.shortcuts), []);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /invalid shortcut configuration/i);
+    await f.start();
+    assert.equal(await f.request(), undefined);
+  });
 });
 
 test('a resumed session restores which prompts went out masked', async t => {
