@@ -188,5 +188,21 @@ int main() {
     assert(refined("priya raman needs forms", {{2, 5, "PERSON"}, {6, 11, "PERSON"}}) == V{"PERSON:priya raman"});
     assert(refined("Priya Raman, 42", {{0, 5, "PERSON"}, {6, 11, "PERSON"}}) == V{"PERSON:Priya Raman"});
     assert(refined("Priya, Raman", {{0, 5, "PERSON"}, {7, 12, "PERSON"}}) == (V{"PERSON:Priya", "PERSON:Raman"}));
+    assert(refined("Priya, Raman", {{7, 12, "PERSON"}, {0, 5, "PERSON"}}) == (V{"PERSON:Priya", "PERSON:Raman"}));
+    assert(refined("Call John Doe", {{5, 9, "ORG"}, {5, 13, "EMAIL"}}) == (V{"EMAIL:John Doe", "ORG:John"}));
+    // Equal-range spans keep insertion order (pattern_spans before model_spans), matching replace().
+    {
+        std::string many;
+        for (int i = 0; i < 32; ++i) many += "x@e.co ";
+        std::vector<Span> spans = pattern_spans(many);
+        assert(spans.size() == 32);
+        V expected;
+        for (size_t i = 0; i < 32; ++i) {
+            spans.push_back({spans[i].start, spans[i].end, "PERSON"});
+            expected.push_back("EMAIL:x@e.co");
+            expected.push_back("PERSON:x@e.co");
+        }
+        assert(refined(many, std::move(spans)) == expected);
+    }
     std::cout << "detection tests passed\n";
 }

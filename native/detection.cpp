@@ -338,7 +338,7 @@ std::vector<Span> refine_spans(const std::string& text, std::vector<Span> spans)
         }
         spans[i].end = end;
     }
-    std::sort(spans.begin(), spans.end(), [](const Span& a, const Span& b) {
+    std::stable_sort(spans.begin(), spans.end(), [](const Span& a, const Span& b) {
         return a.start != b.start ? a.start < b.start : a.end > b.end;
     });
     // One alias for a full name: merge people separated only by spaces.
