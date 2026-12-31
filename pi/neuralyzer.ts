@@ -119,7 +119,7 @@ async function toolCall(value: unknown, scope: RequestScope): Promise<ObjectValu
   const fn = object(call.function);
   keys(fn, ["name", "arguments"]);
   await identifier(fn.name, scope);
-  if (typeof fn.arguments !== "string" || fn.arguments.length > MAX_TEXT) throw Error("Unsupported arguments");
+  if (typeof fn.arguments !== "string" || [...fn.arguments].length > MAX_TEXT) throw Error("Unsupported arguments");
   const args = object(JSON.parse(fn.arguments));
   return { ...call, function: { ...fn, arguments: JSON.stringify(await json(args, scope)) } };
 }

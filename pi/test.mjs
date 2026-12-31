@@ -134,6 +134,43 @@ test('allows the exact text limit', async () => {
   });
 });
 
+test('measures tool-call arguments in Unicode code points matching text limits', async () => {
+  const call = args => ({ model: 'm', messages: [{ role: 'assistant', content: null, tool_calls: [{ id: 'id', type: 'function', function: { name: 'f', arguments: args } }] }] });
+  const accepted = [
+    JSON.stringify({ text: `PRIVATE${'😀'.repeat(16000)}` }), // 16,018 code points, 32,018 UTF-16 units
+    JSON.stringify({ t: `PRIVATE${'😀'.repeat(31985)}` }), // 32,000 code points, 63,985 UTF-16 units
+    JSON.stringify({ t: `PRIVATE${'x'.repeat(31985)}` }), // 32,000 code points, 32,000 UTF-16 units
+  ];
+  for (const args of accepted) {
+    assert.ok([...args].length <= 32000);
+    await withFixture(fakeFetch, async f => {
+      const result = await f.run(call(args));
+      assert.equal(f.aborted(), false);
+      assert.deepEqual(JSON.parse(result.messages[0].tool_calls[0].function.arguments), JSON.parse(args.replace('PRIVATE', '[PERSON_1]')));
+    });
+  }
+  const rejected = [
+    JSON.stringify({ t: '😀'.repeat(31993) }), // 32,001 code points
+    JSON.stringify({ t: 'x'.repeat(31993) }), // 32,001 code points
+    null,
+    123,
+    {},
+    { toString: () => '{"t":"x"}' },
+  ];
+  for (const args of rejected) {
+    if (typeof args === 'string') assert.equal([...args].length, 32001);
+    const scrubbed = [];
+    await withFixture((url, options) => {
+      if (url.endsWith('/scrub')) scrubbed.push(JSON.parse(options.body).text);
+      return fakeFetch(url, options);
+    }, async f => {
+      assert.deepEqual(await f.run(call(args)), {});
+      assert.equal(f.aborted(), true);
+      assert.deepEqual(scrubbed, ['id', 'f']);
+    });
+  }
+});
+
 test('passes exempted protocol fields through unscrubbed and rejects invalid values', async () => {
   const fields = ['model', 'prompt_cache_key', 'prompt_cache_retention', 'reasoning_effort'];
   await withFixture((url, options) => {
