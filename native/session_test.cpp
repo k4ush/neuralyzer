@@ -94,11 +94,12 @@ int main() {
     rejects<SessionMissing>([&] { scrub_text(nullptr, "x", id); });
     rejects<SessionMissing>([&] { drop_session(id); });
     drop_session(other);
-    auto idle = create_session();
-    assert(expire_sessions(std::chrono::steady_clock::now() + std::chrono::minutes(29)));
-    assert(restore_text("ok", idle) == "ok");
-    assert(!expire_sessions(std::chrono::steady_clock::now() + std::chrono::minutes(30)));
-    rejects<SessionMissing>([&] { restore_text("expired", idle); });
+    const auto t0 = std::chrono::steady_clock::time_point{};
+    auto idle = create_session(t0);
+    assert(expire_sessions(t0 + std::chrono::minutes(29)));
+    assert(restore_text("ok", idle, t0) == "ok");
+    assert(!expire_sessions(t0 + std::chrono::minutes(30)));
+    rejects<SessionMissing>([&] { restore_text("expired", idle, t0 + std::chrono::minutes(30)); });
     std::vector<std::string> ids;
     for (int i = 0; i < 128; ++i) ids.push_back(create_session());
     rejects<LimitExceeded>([] { create_session(); });
