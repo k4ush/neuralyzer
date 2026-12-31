@@ -1,4 +1,5 @@
 #include "detection.h"
+#include "detector.h"
 #include "privacy.h"
 
 #include "pf.h"

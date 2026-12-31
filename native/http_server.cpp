@@ -1,4 +1,5 @@
 #include "http_server.h"
+#include "detector.h"
 #include "privacy.h"
 
 #include <httplib.h>
@@ -237,7 +238,8 @@ extern "C" int neuralyzer_http_serve(pf_ctx *model) {
                 std::string result;
                 {
                     std::lock_guard<std::mutex> lock(model_mutex);
-                    result = req.path == "/restore" ? restore_text(text, *id) : scrub_text(model, text, id);
+                    auto detector = [model](const std::string &input) { return detect(model, input); };
+                    result = req.path == "/restore" ? restore_text(text, *id) : scrub_text(detector, text, id);
                 }
                 if (req.path == "/v1/chat/completions") chat_reply(res, result, stream);
                 else reply(res, {{"text", result}});

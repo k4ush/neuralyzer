@@ -135,11 +135,11 @@ void drop_session(const std::string &id) {
     if (!sessions.erase(id)) throw SessionMissing();
 }
 
-std::string scrub_text(pf_ctx *ctx, const std::string &text, const std::optional<std::string> &id) {
+std::string scrub_text(const Detector &detector, const std::string &text, const std::optional<std::string> &id) {
     if (!id) expire_sessions();
     Session ephemeral;
     Session *session = id ? &find_session(*id) : &ephemeral;
-    auto spans = detect(ctx, text);
+    auto spans = detector(text);
     // Restored assistant text can appear in a later request without the original
     // context (e.g. an account number without its label). Re-mask known values.
     for (const auto &[value, alias] : session->values) {
