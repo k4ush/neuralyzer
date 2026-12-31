@@ -107,6 +107,30 @@ int main() {
     // Weak or non-name leanings stay unmasked.
     emit = emissions({{}, {{"S-first_name", 0.99}}, {}, {{"S-last_name", 0.2}, {"S-date", 0.2}}});
     assert(masked(text, model_spans(table, emit, offsets, 4, text)) == V{"PERSON:Priya"});
+    // Combined non-O non-PERSON probability >= 0.5 recovers the strongest category; < 0.5 does not.
+    emit = emissions({{}, {}, {}, {{"S-company_name", 0.30}, {"S-date", 0.25}}});
+    assert(masked(text, model_spans(table, emit, offsets, 4, text)) == V{"COMPANY_NAME:Raman"});
+    emit = emissions({{}, {}, {}, {{"S-company_name", 0.25}, {"S-date", 0.20}}});
+    assert(model_spans(table, emit, offsets, 4, text).empty());
+    // add_label() rejects out-of-bounds token offsets on Viterbi spans.
+    {
+        const std::string span_text = "hi Priya";
+        const auto span_emit = emissions({{}, {{"S-first_name", 0.99}}});
+        const int32_t bad_span_offsets[][4] = {
+            {0, 2, 5, 5},
+            {0, 2, 6, 4},
+            {0, 2, 3, 99},
+        };
+        for (const auto& bad_offsets : bad_span_offsets) {
+            bool threw = false;
+            try {
+                (void)model_spans(table, span_emit, bad_offsets, 2, span_text);
+            } catch (const std::runtime_error& err) {
+                threw = std::string(err.what()) == "invalid model span";
+            }
+            assert(threw);
+        }
+    }
 
     // A bare name: the model only leans weakly (43%) towards the first word.
     const std::string bare = "Priya Raman";
