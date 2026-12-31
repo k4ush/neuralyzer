@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 type ObjectValue = Record<string, unknown>;
+type SessionId = string & { readonly __brand: "SessionId" };
 const INVALID = Object.freeze({});
 const MAX_TEXT = 32_000;
 const ALIAS = /\[[A-Z][A-Z_]*_[1-9][0-9]*\]/g;
@@ -20,7 +21,7 @@ function keys(value: ObjectValue, allowed: string[]) {
 
 // The model processes one input at a time. Queue distinct strings once per request.
 type RequestScope = {
-  session: string;
+  session: SessionId;
   issued: ReadonlySet<string>;
   signal: AbortSignal;
   results: Map<string, Promise<string>>;
@@ -51,7 +52,7 @@ function scrub(text: unknown, scope: RequestScope): Promise<string> {
 
 class LostSession extends Error {}
 
-async function postText(action: "scrub" | "restore", text: string, session: string, signal?: AbortSignal): Promise<string> {
+async function postText(action: "scrub" | "restore", text: string, session: SessionId, signal?: AbortSignal): Promise<string> {
   if ([...text].length > MAX_TEXT) throw Error("Unsupported text");
   const timeout = AbortSignal.timeout(10_000);
   const response = await fetch(`http://127.0.0.1:8787/${action}`, {
@@ -294,7 +295,7 @@ function isShortcut(value: unknown): value is Shortcut {
     parts.every(part => ["ctrl", "shift", "alt", "super"].includes(part));
 }
 
-async function createSession(signal?: AbortSignal): Promise<string> {
+async function createSession(signal?: AbortSignal): Promise<SessionId> {
   const timeout = AbortSignal.timeout(10_000);
   const response = await fetch("http://127.0.0.1:8787/sessions", {
     method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
@@ -304,10 +305,10 @@ async function createSession(signal?: AbortSignal): Promise<string> {
   const result = object(await response.json());
   keys(result, ["session"]);
   if (typeof result.session !== "string" || !/^[0-9a-f]{64}$/.test(result.session)) throw Error("Invalid session");
-  return result.session;
+  return result.session as SessionId;
 }
 
-async function dropSession(id: string) {
+async function dropSession(id: SessionId) {
   try {
     await fetch("http://127.0.0.1:8787/sessions", {
       method: "DELETE", headers: { "X-Neuralyzer-Session": id },
@@ -556,7 +557,7 @@ export default function neuralyzer(pi: ExtensionAPI) {
 
 type SessionState =
   | { kind: "none" }
-  | { kind: "active"; id: Promise<string>; issued: Set<string> }
+  | { kind: "active"; id: Promise<SessionId>; issued: Set<string> }
   | { kind: "lost" }
   | { kind: "closed" };
 
