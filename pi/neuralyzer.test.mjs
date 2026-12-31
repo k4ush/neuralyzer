@@ -250,6 +250,39 @@ test('/neuralyzer only opens in an idle TUI with no pending messages', async t =
   });
 });
 
+test('/neuralyzer aborts the change if Pi becomes busy or gets pending messages mid-dialog', async t => {
+  const cases = [
+    { name: 'busy during select (Off)', when: 'select', override: { isIdle: () => false }, startOn: true, selection: 'Off', confirms: 0, staysOn: true },
+    { name: 'pending messages during select (On)', when: 'select', override: { hasPendingMessages: () => true }, startOn: false, selection: 'On', confirms: 0, staysOn: false },
+    { name: 'busy during confirm (Off)', when: 'confirm', override: { isIdle: () => false }, startOn: true, selection: 'Off', confirms: 1, staysOn: true },
+    { name: 'pending messages during confirm (Off)', when: 'confirm', override: { hasPendingMessages: () => true }, startOn: true, selection: 'Off', confirms: 1, staysOn: true },
+  ];
+  for (const c of cases) await t.test(c.name, async t => {
+    const f = fixture(t);
+    if (c.startOn) await turnOn(f);
+    else await f.start();
+    const healthBefore = f.calls.filter(call => call.url.endsWith('/health')).length;
+    f.choose(c.selection);
+    f.confirm(true);
+    const becomeBusy = () => { Object.assign(f.ctx, c.override); };
+    if (c.when === 'select') f.onSelect(becomeBusy);
+    else f.onConfirm(becomeBusy);
+    await f.command();
+    assert.equal(f.confirms, c.confirms);
+    assert.equal(f.calls.filter(call => call.url.endsWith('/health')).length, healthBefore);
+    f.failFetch();
+    if (c.staysOn) {
+      status(f, 'on');
+      assert.deepEqual(await f.request(), {});
+      assert.equal(f.aborted, true);
+    } else {
+      assert.equal(f.statuses.at(-1)?.text, undefined);
+      assert.equal(await f.request(), undefined);
+      assert.equal(f.aborted, false);
+    }
+  });
+});
+
 test('registers the optional shortcut from the isolated Pi agent directory', async t => {
   const f = fixture(t, { shortcut: 'ctrl+shift+y' });
   assert.deepEqual(Object.keys(f.shortcuts), ['ctrl+shift+y']);
