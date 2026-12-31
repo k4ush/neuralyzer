@@ -210,53 +210,59 @@ extern "C" int neuralyzer_http_serve(pf_ctx *model) {
         server.Get("/v1/models", [](const httplib::Request &, httplib::Response &res) {
             reply(res, {{"object", "list"}, {"data", json::array({{{"id", "neuralyzer"}, {"object", "model"}, {"created", 0}, {"owned_by", "local"}}})}});
         });
-        auto post = [&](const httplib::Request &req, httplib::Response &res) {
-            try {
-                auto body = json::parse(req.body, [](int depth, json::parse_event_t, json &) {
-                    if (depth > 64) throw std::invalid_argument("JSON too deep");
-                    return true;
-                }, false);
-                if (!body.is_object()) { fail(res); return; }
-                const bool has_session = req.has_header("X-Neuralyzer-Session");
-                auto id = session_header(req);
-                if (has_session && !id) { fail(res, 404); return; }
-                if (req.path == "/sessions") {
-                    if (!body.empty() || id) { fail(res); return; }
-                    std::lock_guard<std::mutex> lock(model_mutex);
-                    reply(res, {{"session", create_session().str()}});
-                    return;
-                }
-                std::string text;
-                std::optional<bool> stream;
-                if (req.path == "/v1/chat/completions") {
-                    auto chat = chat_text(body);
-                    if (!chat) { fail(res); return; }
-                    text = std::move(chat->text);
-                    stream = chat->stream;
-                } else {
-                    if (body.size() != 1 || !body.contains("text") || !body["text"].is_string()) { fail(res); return; }
-                    text = body["text"].get<std::string>();
-                    if (!valid_text(text)) { fail(res, 413); return; }
-                }
-                if (req.path == "/restore" && !id) { fail(res, 404); return; }
-                std::string result;
-                {
-                    std::lock_guard<std::mutex> lock(model_mutex);
-                    auto detector = [model](const std::string &input) { return detect(model, input); };
-                    result = req.path == "/restore" ? restore_text(text, *id) : scrub_text(detector, text, id);
-                }
-                if (stream) chat_reply(res, result, *stream);
-                else reply(res, {{"text", result}});
-            } catch (const SessionMissing &) { fail(res, 404); }
-              catch (const LimitExceeded &) { fail(res, 413); }
-              catch (const InvalidInput &) { fail(res, 400); }
-              catch (const std::invalid_argument &) { fail(res, 400); }
-              catch (...) { fail(res, 500); }
+        auto detector = [model](const std::string &input) { return detect(model, input); };
+        auto post = [](const auto &handle) {
+            return [handle](const httplib::Request &req, httplib::Response &res) {
+                try {
+                    auto body = json::parse(req.body, [](int depth, json::parse_event_t, json &) {
+                        if (depth > 64) throw std::invalid_argument("JSON too deep");
+                        return true;
+                    }, false);
+                    if (!body.is_object()) { fail(res); return; }
+                    const bool has_session = req.has_header("X-Neuralyzer-Session");
+                    auto id = session_header(req);
+                    if (has_session && !id) { fail(res, 404); return; }
+                    handle(body, id, res);
+                } catch (const SessionMissing &) { fail(res, 404); }
+                  catch (const LimitExceeded &) { fail(res, 413); }
+                  catch (const InvalidInput &) { fail(res, 400); }
+                  catch (const std::invalid_argument &) { fail(res, 400); }
+                  catch (...) { fail(res, 500); }
+            };
         };
-        server.Post("/sessions", post);
-        server.Post("/scrub", post);
-        server.Post("/restore", post);
-        server.Post("/v1/chat/completions", post);
+        auto text_field = [](const json &body, httplib::Response &res) -> std::optional<std::string> {
+            if (body.size() != 1 || !body.contains("text") || !body["text"].is_string()) { fail(res); return std::nullopt; }
+            std::string text = body["text"].get<std::string>();
+            if (!valid_text(text)) { fail(res, 413); return std::nullopt; }
+            return text;
+        };
+        server.Post("/sessions", post([&](const json &body, const std::optional<SessionId> &id, httplib::Response &res) {
+            if (!body.empty() || id) { fail(res); return; }
+            std::lock_guard<std::mutex> lock(model_mutex);
+            reply(res, {{"session", create_session().str()}});
+        }));
+        server.Post("/scrub", post([&](const json &body, const std::optional<SessionId> &id, httplib::Response &res) {
+            auto text = text_field(body, res);
+            if (!text) return;
+            std::string result;
+            { std::lock_guard<std::mutex> lock(model_mutex); result = scrub_text(detector, *text, id); }
+            reply(res, {{"text", result}});
+        }));
+        server.Post("/restore", post([&](const json &body, const std::optional<SessionId> &id, httplib::Response &res) {
+            auto text = text_field(body, res);
+            if (!text) return;
+            if (!id) { fail(res, 404); return; }
+            std::string result;
+            { std::lock_guard<std::mutex> lock(model_mutex); result = restore_text(*text, *id); }
+            reply(res, {{"text", result}});
+        }));
+        server.Post("/v1/chat/completions", post([&](const json &body, const std::optional<SessionId> &id, httplib::Response &res) {
+            auto chat = chat_text(body);
+            if (!chat) { fail(res); return; }
+            std::string result;
+            { std::lock_guard<std::mutex> lock(model_mutex); result = scrub_text(detector, chat->text, id); }
+            chat_reply(res, result, chat->stream);
+        }));
         server.Delete("/sessions", [&](const httplib::Request &req, httplib::Response &res) {
             auto id = session_header(req);
             if (!id) { fail(res, 404); return; }
