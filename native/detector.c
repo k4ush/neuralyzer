@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <limits.h>
 #include "pf.h"
+#include "detector.h"
 #include "http_server.h"
 
 int detector_server_mode(void) { return getenv("NEURALYZER_SERVE") != NULL; }

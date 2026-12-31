@@ -4,6 +4,15 @@
 typedef struct pf_ctx pf_ctx;
 
 #ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Reads the model's label names for detect(). Returns nonzero on failure. */
+int detection_load_labels(const char *path);
+
+#ifdef __cplusplus
+}
+
 #include "privacy.h"
 #include <string>
 #include <vector>
