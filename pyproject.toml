@@ -1,5 +1,0 @@
-[project]
-name = "neuralyzer"
-version = "0.1.0"
-requires-python = ">=3.13,<3.14"
-dependencies = ["openmed[mlx]==4.3.0", "fastapi", "uvicorn", "httpx"]
