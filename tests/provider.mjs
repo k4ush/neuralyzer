@@ -1,5 +1,6 @@
 // Run against a separately started local server: node --test tests/provider.mjs
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { test } from 'node:test';
 
 const base = 'http://127.0.0.1:8787';
@@ -35,8 +36,29 @@ function checkMasked(text, secret, label = 'EMAIL') {
   assert.ok(!text.includes(secret), 'response exposed synthetic input');
 }
 
-async function rejected(body, headers = {}) {
-  const result = await request('/v1/chat/completions', body, headers);
+function rawPost(path, body, headers) {
+  const payload = Buffer.from(body);
+  return new Promise((resolve, reject) => {
+    const req = http.request({
+      hostname: '127.0.0.1',
+      port: 8787,
+      path,
+      method: 'POST',
+      headers: { 'content-length': payload.length, ...headers },
+      timeout: 120000,
+    }, res => {
+      const chunks = [];
+      res.on('data', chunk => chunks.push(chunk));
+      res.on('end', () => resolve({ status: res.statusCode, text: Buffer.concat(chunks).toString('utf8') }));
+    });
+    req.on('error', reject);
+    req.on('timeout', () => req.destroy(new Error('timeout')));
+    req.end(payload);
+  });
+}
+
+async function rejected(body, headers = {}, path = '/v1/chat/completions') {
+  const result = await request(path, body, headers);
   assert.ok(result.response.status >= 400 && result.response.status < 500,
     `expected client error, got ${result.response.status}`);
   assert.ok(!result.text.includes('synthetic-raw-echo-marker'), 'error exposed request content');
@@ -154,6 +176,16 @@ test('invalid requests are rejected without echoing input or credentials', async
   await rejected(chat([{ role: 'system', content: marker }, { role: 'assistant', content: marker }]), headers);
   await rejected(chat([user(marker)]), { ...headers, origin: 'https://example.test' });
   await rejected(`{"model":"neuralyzer","messages":"${marker}"`, headers);
+  await rejected(chat([user(marker)]), { ...headers, 'content-type': 'text/plain' });
+  await rejected(chat([user(marker)]), { ...headers, 'content-encoding': 'gzip' });
+  await rejected({ extra: marker }, headers, '/sessions');
+  await rejected({}, { ...headers, ...sessionHeaders('a'.repeat(64)) }, '/sessions');
+  await rejected('{"a":'.repeat(66) + JSON.stringify(marker) + '}'.repeat(66), headers);
+  const badHost = await rawPost('/v1/chat/completions', JSON.stringify(chat([user(marker)])),
+    { ...headers, host: 'evil.example', 'content-type': 'application/json' });
+  assert.ok(badHost.status >= 400 && badHost.status < 500, `expected client error, got ${badHost.status}`);
+  assert.ok(!badHost.text.includes(marker), 'error exposed request content');
+  assert.ok(!badHost.text.includes('synthetic-auth-marker'), 'error exposed authorization');
 });
 
 
