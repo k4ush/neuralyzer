@@ -85,7 +85,7 @@ void account(const std::string& s, size_t i, std::vector<Span>& spans) {
     }
     skip_space(s, p);
     size_t start = p, digits = 0;
-    if (p == s.size() || !digit(s[p]) || p == i) return;
+    if (p == s.size() || !digit(s[p])) return;
     while (p < s.size() && p - start < 40 && (digit(s[p]) || s[p] == ' ' || s[p] == '-')) digits += digit(s[p++]);
     while (p > start && !digit(s[p - 1])) --p;
     if (digits >= 5 && (p == s.size() || (!word(s[p]) && s[p] != '-'))) spans.push_back({start, p, "ACCOUNT"});
