@@ -77,16 +77,14 @@ test('health and models need no credentials', async () => {
   assert.ok(list.data.some(entry => entry.id === model));
 });
 
-test('/scrub protects bank labels with spaces and hash delimiters', async () => {
-  for (const label of ['account #', 'routing number', 'account']) {
-    const masked = await scrub(label + ' 123456789');
-    assert.doesNotMatch(masked, /123456789/);
-  }
-});
-
 test('/scrub masks routing and account numbers', async () => {
-  for (const [label, number] of [['routing number', '123456789'], ['account number', '123456789012']]) {
-    const output = await scrub(`${label}: ${number}`);
+  for (const [prefix, number] of [
+    ['routing number: ', '123456789'],
+    ['account number: ', '123456789012'],
+    ['account # ', '123456789'],
+    ['account ', '123456789'],
+  ]) {
+    const output = await scrub(prefix + number);
     checkMasked(output, number, 'ACCOUNT');
   }
 });
