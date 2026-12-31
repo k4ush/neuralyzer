@@ -7,7 +7,7 @@
 #include <vector>
 
 static std::vector<Span> detected;
-std::vector<Span> detect(pf_ctx *, const std::string &) { return detected; }
+static const Detector fake_detect = [](const std::string &) { return detected; };
 
 template <typename E, typename F> void rejects(F fn) {
     bool caught = false;
@@ -20,29 +20,29 @@ int main() {
     std::string other = create_session();
     assert(std::regex_match(id, std::regex("[0-9a-f]{64}")) && id != other);
     detected = {{6, 11, "person"}, {0, 5, "PERSON"}, {12, 25, "email"}};
-    assert(scrub_text(nullptr, "Alice Alice a@example.com", id) ==
+    assert(scrub_text(fake_detect, "Alice Alice a@example.com", id) ==
            "[PERSON_1] [PERSON_1] [EMAIL_1]");
     assert(restore_text("[PERSON_1] [EMAIL_1] [PERSON_9]", id) ==
            "Alice a@example.com [PERSON_9]");
     assert(restore_text("[PERSON_1]", other) == "[PERSON_1]");
     detected = {{0, 3, "account"}};
-    assert(scrub_text(nullptr, "123", id) == "[ACCOUNT_1]");
-    assert(scrub_text(nullptr, "123", std::nullopt) == "[ACCOUNT_1]");
+    assert(scrub_text(fake_detect, "123", id) == "[ACCOUNT_1]");
+    assert(scrub_text(fake_detect, "123", std::nullopt) == "[ACCOUNT_1]");
     detected.clear();
-    assert(scrub_text(nullptr, "Send to 123", id) == "Send to [ACCOUNT_1]");
-    assert(scrub_text(nullptr, "Send to 123", other) == "Send to 123");
+    assert(scrub_text(fake_detect, "Send to 123", id) == "Send to [ACCOUNT_1]");
+    assert(scrub_text(fake_detect, "Send to 123", other) == "Send to 123");
     {
         std::string wb = create_session();
         detected = {{0, 3, "account"}};
-        assert(scrub_text(nullptr, "123", wb) == "[ACCOUNT_1]");
+        assert(scrub_text(fake_detect, "123", wb) == "[ACCOUNT_1]");
         detected = {{0, 4, "person"}};
-        assert(scrub_text(nullptr, "mark", wb) == "[PERSON_1]");
+        assert(scrub_text(fake_detect, "mark", wb) == "[PERSON_1]");
         detected = {{0, 3, "person"}};
-        assert(scrub_text(nullptr, "xé", wb) == "[PERSON_2]");
+        assert(scrub_text(fake_detect, "xé", wb) == "[PERSON_2]");
         detected = {{0, 14, "phone"}};
-        assert(scrub_text(nullptr, "(555) 867-5309", wb) == "[PHONE_1]");
+        assert(scrub_text(fake_detect, "(555) 867-5309", wb) == "[PHONE_1]");
         detected = {{0, 5, "person"}};
-        assert(scrub_text(nullptr, "Jo Jo", wb) == "[PERSON_3]");
+        assert(scrub_text(fake_detect, "Jo Jo", wb) == "[PERSON_3]");
         detected.clear();
         struct Case { const char *input; const char *expected; };
         const Case cases[] = {
@@ -63,21 +63,21 @@ int main() {
             {"(555) 867-53098", "(555) 867-53098"},
             {"xJo Jo Jo", "xJo [PERSON_3]"},
         };
-        for (const auto &c : cases) assert(scrub_text(nullptr, c.input, wb) == c.expected);
+        for (const auto &c : cases) assert(scrub_text(fake_detect, c.input, wb) == c.expected);
         drop_session(wb);
     }
     detected = {{1, 4, "person"}, {3, 6, "email"}, {1, 3, "other"}};
-    assert(scrub_text(nullptr, "abcdefg", id) == "a[PERSON_2]g");
+    assert(scrub_text(fake_detect, "abcdefg", id) == "a[PERSON_2]g");
     assert(restore_text("a[PERSON_2]g", id) == "abcdefg");
     detected = {{1, 3, "person"}};
-    assert(scrub_text(nullptr, "xéy", id) == "x[PERSON_3]y");
+    assert(scrub_text(fake_detect, "xéy", id) == "x[PERSON_3]y");
     detected = {{2, 3, "person"}};
-    rejects<std::runtime_error>([&] { scrub_text(nullptr, "xéy", id); });
+    rejects<std::runtime_error>([&] { scrub_text(fake_detect, "xéy", id); });
     detected = {{0, 99, "person"}};
-    rejects<std::runtime_error>([&] { scrub_text(nullptr, "x", id); });
+    rejects<std::runtime_error>([&] { scrub_text(fake_detect, "x", id); });
     detected = {{0, 3, "person"}};
-    rejects<std::invalid_argument>([&] { scrub_text(nullptr, "Bob [PERSON_4]", id); });
-    assert(scrub_text(nullptr, "Bob", id) == "[PERSON_4]");
+    rejects<std::invalid_argument>([&] { scrub_text(fake_detect, "Bob [PERSON_4]", id); });
+    assert(scrub_text(fake_detect, "Bob", id) == "[PERSON_4]");
     assert(restore_text("[PERSON_4] [PERSON_99]", id) == "Bob [PERSON_99]");
     std::string many;
     detected.clear();
@@ -87,11 +87,11 @@ int main() {
         detected.push_back({start, many.size(), "account"});
         many += ' ';
     }
-    rejects<LimitExceeded>([&] { scrub_text(nullptr, many, other); });
+    rejects<LimitExceeded>([&] { scrub_text(fake_detect, many, other); });
     assert(restore_text("[ACCOUNT_1]", other) == "[ACCOUNT_1]");
     drop_session(id);
     rejects<SessionMissing>([&] { restore_text("x", id); });
-    rejects<SessionMissing>([&] { scrub_text(nullptr, "x", id); });
+    rejects<SessionMissing>([&] { scrub_text(fake_detect, "x", id); });
     rejects<SessionMissing>([&] { drop_session(id); });
     drop_session(other);
     const auto t0 = std::chrono::steady_clock::time_point{};
