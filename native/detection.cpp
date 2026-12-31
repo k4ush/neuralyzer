@@ -1,6 +1,7 @@
 #include "detection.h"
 #include "privacy.h"
 
+#include "pf.h"
 #include <gguf.h>
 
 #include <algorithm>

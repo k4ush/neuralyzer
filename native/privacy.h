@@ -1,10 +1,11 @@
 #pragma once
 
-#include "pf.h"
 #include <chrono>
 #include <optional>
 #include <string>
 #include <vector>
+
+struct pf_ctx;
 
 struct Span {
     size_t start, end;
