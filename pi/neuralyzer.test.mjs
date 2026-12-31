@@ -261,6 +261,67 @@ test('a resumed session restores which prompts went out masked', async t => {
   assert.equal(marks.masked.has('Unmasked prompt'), false);
 });
 
+test('session_start clears prior prompt marks while preserving reference, version, layout, and new branch marks', async t => {
+  const marks = globalThis[Symbol.for('@pi-kaush/pi-neuralyzer/prompt-marks.v1')];
+  const cases = [
+    {
+      name: 'resume with shared unmasked text and new masked prompt',
+      reason: 'resume',
+      branch: () => [
+        { id: 'u1', type: 'message', message: { role: 'user', content: 'Shared PRIVATE prompt' } },
+        { id: 'u2', type: 'message', message: { role: 'user', content: 'Session B PRIVATE' } },
+        { id: 'e2', type: 'custom', customType: 'neuralyzer-masked', data: { messageId: 'u2', masked: 'Session B [PERSON_1]' } },
+        { id: 'u3', type: 'message', message: { role: 'user', content: 'Unmasked B prompt' } },
+      ],
+      expectedMasked: [['Session B PRIVATE', 'Session B [PERSON_1]']],
+      absent: ['Shared PRIVATE prompt', 'Unmasked B prompt'],
+    },
+    {
+      name: 'startup with empty branch',
+      reason: 'startup',
+      branch: () => [],
+      expectedMasked: [],
+      absent: ['Shared PRIVATE prompt'],
+    },
+    {
+      name: 'new session when getBranch throws',
+      reason: 'new',
+      branch: () => { throw new Error('synthetic branch failure'); },
+      expectedMasked: [],
+      absent: ['Shared PRIVATE prompt'],
+    },
+  ];
+  for (const c of cases) await t.test(c.name, async t => {
+    marks.masked.clear();
+    marks.expanded.clear();
+    delete marks.layout;
+    t.after(() => {
+      marks.masked.clear();
+      marks.expanded.clear();
+      delete marks.layout;
+    });
+    const first = fixture(t);
+    first.ctx.sessionManager.getBranch = () => [
+      { id: 'a1', type: 'message', message: { role: 'user', content: 'Shared PRIVATE prompt' } },
+      { id: 'ae1', type: 'custom', customType: 'neuralyzer-masked', data: { messageId: 'a1', masked: 'Shared [PERSON_1] prompt' } },
+    ];
+    await first.start('resume');
+    marks.layout = 'synthetic-layout';
+    marks.expanded.add('Shared PRIVATE prompt');
+
+    const second = fixture(t);
+    second.ctx.sessionManager.getBranch = c.branch;
+    await second.start(c.reason);
+
+    assert.equal(globalThis[Symbol.for('@pi-kaush/pi-neuralyzer/prompt-marks.v1')], marks);
+    assert.equal(marks.version, 1);
+    assert.equal(marks.layout, 'synthetic-layout');
+    assert.deepEqual([...marks.masked.entries()], c.expectedMasked);
+    assert.deepEqual([...marks.expanded.values()], []);
+    for (const text of c.absent) assert.equal(marks.masked.has(text), false);
+  });
+});
+
 test('/neuralyzer respects --neuralyzer set while its dialog is open', async t => {
   const cases = [
     { name: 'Off selected during select', when: 'select', selection: 'Off', version: '1.12.0', confirms: 0, mode: 'locked', status: '🔒 Neuralyzer: On · Locked', healthCalls: 1, notices: [] },
