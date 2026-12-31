@@ -8,6 +8,8 @@ type ObjectValue = Record<string, unknown>;
 type SessionId = string & { readonly __brand: "SessionId" };
 const INVALID = Object.freeze({});
 const MAX_TEXT = 32_000;
+const SERVICE_URL = "http://127.0.0.1:8787";
+const REQUEST_TIMEOUT_MS = 10_000;
 const ALIAS = /\[[A-Z][A-Z_]*_[1-9][0-9]*\]/g;
 
 function splitAliases(text: string): { parts: string[]; aliases: string[] } {
@@ -57,8 +59,8 @@ class LostSession extends Error {}
 
 async function postText(action: "scrub" | "restore", text: string, session: SessionId, signal?: AbortSignal): Promise<string> {
   if ([...text].length > MAX_TEXT) throw Error("Unsupported text");
-  const timeout = AbortSignal.timeout(10_000);
-  const response = await fetch(`http://127.0.0.1:8787/${action}`, {
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  const response = await fetch(`${SERVICE_URL}/${action}`, {
     method: "POST", headers: { "Content-Type": "application/json", "X-Neuralyzer-Session": session },
     body: JSON.stringify({ text }), redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   });
@@ -304,8 +306,8 @@ function isShortcut(value: unknown): value is Shortcut {
 }
 
 async function createSession(signal?: AbortSignal): Promise<SessionId> {
-  const timeout = AbortSignal.timeout(10_000);
-  const response = await fetch("http://127.0.0.1:8787/sessions", {
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  const response = await fetch(`${SERVICE_URL}/sessions`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
     redirect: "error", signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
   });
@@ -318,9 +320,9 @@ async function createSession(signal?: AbortSignal): Promise<SessionId> {
 
 async function dropSession(id: SessionId) {
   try {
-    await fetch("http://127.0.0.1:8787/sessions", {
+    await fetch(`${SERVICE_URL}/sessions`, {
       method: "DELETE", headers: { "X-Neuralyzer-Session": id },
-      redirect: "error", signal: AbortSignal.timeout(10_000),
+      redirect: "error", signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
   } catch { /* The server also expires idle sessions. */ }
 }
@@ -452,9 +454,9 @@ function configureNeuralyzer(pi: ExtensionAPI, hostVersion: () => Promise<string
   async function check(ctx: ExtensionContext) {
     status(ctx, "Checking");
     try {
-      const response = await fetch("http://127.0.0.1:8787/health", {
+      const response = await fetch(`${SERVICE_URL}/health`, {
         // The first connection can include launchd activation and loading the model.
-        redirect: "error", signal: AbortSignal.timeout(10_000),
+        redirect: "error", signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
       if (!response.ok || response.redirected || (await response.json()).ready !== true) throw Error();
       status(ctx, "On");
