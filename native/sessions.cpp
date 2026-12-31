@@ -15,7 +15,7 @@ constexpr size_t max_value_bytes = 1024 * 1024;
 constexpr auto idle_limit = std::chrono::minutes(30);
 
 struct Session {
-    Clock::time_point touched = Clock::now();
+    Clock::time_point touched;
     std::unordered_map<std::string, std::string> values;
     std::unordered_map<std::string, std::string> aliases;
     std::map<std::string, size_t> counters;
@@ -23,11 +23,11 @@ struct Session {
 };
 std::unordered_map<std::string, Session> sessions;
 
-Session &find_session(const std::string &id) {
-    expire_sessions();
+Session &find_session(const std::string &id, Clock::time_point now = Clock::now()) {
+    expire_sessions(now);
     auto it = sessions.find(id);
     if (it == sessions.end()) throw SessionMissing();
-    it->second.touched = Clock::now();
+    it->second.touched = now;
     return it->second;
 }
 
@@ -116,8 +116,8 @@ bool expire_sessions(Clock::time_point now) {
     return !sessions.empty();
 }
 
-std::string create_session() {
-    expire_sessions();
+std::string create_session(Clock::time_point now) {
+    expire_sessions(now);
     if (sessions.size() >= max_sessions) throw LimitExceeded();
     static constexpr char hex[] = "0123456789abcdef";
     for (;;) {
@@ -126,7 +126,7 @@ std::string create_session() {
         std::string id;
         id.reserve(64);
         for (unsigned char byte : bytes) { id += hex[byte >> 4]; id += hex[byte & 15]; }
-        if (sessions.emplace(id, Session{}).second) return id;
+        if (sessions.emplace(id, Session{now}).second) return id;
     }
 }
 
@@ -161,8 +161,8 @@ std::string scrub_text(pf_ctx *ctx, const std::string &text, const std::optional
     return result;
 }
 
-std::string restore_text(const std::string &text, const std::string &id) {
-    const Session &session = find_session(id);
+std::string restore_text(const std::string &text, const std::string &id, Clock::time_point now) {
+    const Session &session = find_session(id, now);
     std::string result;
     for (size_t i = 0; i < text.size();) {
         size_t end = text[i] == '[' ? alias_end(text, i) : i;
