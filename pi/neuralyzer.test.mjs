@@ -27,6 +27,12 @@ function fixture(t, { locked = false, shortcut, ready = true, visibility, versio
     if (previousDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = previousDir;
     globalThis.fetch = previousFetch;
+    const marks = globalThis[Symbol.for('@pi-kaush/pi-neuralyzer/prompt-marks.v1')];
+    if (marks) {
+      marks.masked.clear();
+      marks.expanded.clear();
+      delete marks.layout;
+    }
     rmSync(agentDir, { recursive: true, force: true });
   });
 

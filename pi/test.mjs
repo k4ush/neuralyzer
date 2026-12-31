@@ -38,6 +38,12 @@ function fixture(fetchImpl) {
       globalThis.fetch = originalFetch;
       if (previousDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
       else process.env.PI_CODING_AGENT_DIR = previousDir;
+      const marks = globalThis[Symbol.for('@pi-kaush/pi-neuralyzer/prompt-marks.v1')];
+      if (marks) {
+        marks.masked.clear();
+        marks.expanded.clear();
+        delete marks.layout;
+      }
     },
   };
 }
