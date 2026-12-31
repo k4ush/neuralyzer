@@ -181,6 +181,52 @@ test('local provider aborts without double scrubbing', async () => {
   });
 });
 
+test('before_provider_request parses baseUrl with URL rules matching guard.mjs', async () => {
+  const blocked = [
+    'http://127.0.0.1:8787/v1',
+    'http://localhost:8787/v1',
+    'https://127.0.0.1:8787',
+    'HTTP://LOCALHOST:8787/',
+    'http://127.0.0.1:8787?x=1',
+    'http://127.0.0.1:8787#frag',
+    'http://user@127.0.0.1:8787/v1',
+    'http://127.0.0.1:08787/v1',
+    'http://localhost:08787/v1',
+    'http://127.0.0.1.:8787/v1',
+    'http://127.1:8787/v1',
+    'http://2130706433:8787/v1',
+    'ftp://example.com/v1',
+    'not a url',
+    '',
+    'http://127.0.0.1:87870/v1',
+  ];
+  const allowed = [
+    undefined,
+    'https://api.openai.com/v1',
+    'http://example.com:8787/v1',
+    'http://localhost.example.com:8787/v1',
+    'http://127.0.0.1.example.com:8787/v1',
+    'http://127.0.0.1:8080/v1',
+    'http://localhost:11434/v1',
+    'http://localhost.:8787/v1',
+    'http://[::1]:8787/v1',
+  ];
+  const payload = { model: 'm', messages: [{ role: 'user', content: 'PRIVATE' }] };
+  for (const baseUrl of blocked) {
+    let called = false;
+    await withFixture(() => { called = true; throw Error('unexpected network'); }, async f => {
+      assert.deepEqual(await f.run(payload, { baseUrl }), {}, JSON.stringify(baseUrl));
+      assert.equal(f.aborted(), true, JSON.stringify(baseUrl));
+      assert.equal(called, false, JSON.stringify(baseUrl));
+    });
+  }
+  for (const baseUrl of allowed) await withFixture(fakeFetch, async f => {
+    const model = baseUrl === undefined ? {} : { baseUrl };
+    assert.equal((await f.run(payload, model)).messages[0].content, '[PERSON_1]', String(baseUrl));
+    assert.equal(f.aborted(), false, String(baseUrl));
+  });
+});
+
 test('expired session is not replaced and tool paths are scrubbed', async () => {
   let expired = false;
   let creates = 0;

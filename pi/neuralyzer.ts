@@ -547,7 +547,14 @@ export const createNeuralyzer = (hostVersion: () => Promise<string | undefined>)
     try {
       if (controls.unsupported()) throw Error("Unsupported Pi");
       // The local provider already scrubs; combining both paths would mask twice.
-      if (ctx.model?.baseUrl && /^https?:\/\/(?:127\.0\.0\.1|localhost):8787(?:\/|$)/i.test(ctx.model.baseUrl)) throw Error("Local provider cannot be combined with extension");
+      // Match pi/guard.mjs destination(): reject malformed, non-HTTP(S), and loopback port-8787 URLs.
+      if (ctx.model?.baseUrl !== undefined) {
+        const url = new URL(ctx.model.baseUrl);
+        if (!["https:", "http:"].includes(url.protocol) ||
+            (url.port === "8787" && ["localhost", "127.0.0.1"].includes(url.hostname))) {
+          throw Error("Local provider cannot be combined with extension");
+        }
+      }
       const id = await getSession();
       if (controls.closed()) throw Error("Session closed");
       const scope = new AbortController();
