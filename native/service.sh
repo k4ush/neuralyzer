@@ -6,6 +6,8 @@ umask 077
 label=com.k4ush.neuralyzer
 root=$(pwd -P)
 local_dir=$root/.local
+model=$local_dir/privacy-filter-nemotron-q8.gguf
+port=8787
 plist=$local_dir/$label.plist
 login_link=$HOME/Library/LaunchAgents/$label.plist
 domain=gui/$(id -u)
@@ -40,7 +42,7 @@ case $1 in
             echo stopped
         elif printf '%s\n' "$job" | grep -Eq '^[[:space:]]*state = running[[:space:]]*$'; then
             echo running
-            if curl -q --noproxy '*' --max-time 10 -fsS http://127.0.0.1:8787/health >/dev/null; then
+            if curl -q --noproxy '*' --max-time 10 -fsS "http://127.0.0.1:$port/health" >/dev/null; then
                 echo "health: ok"
             else
                 echo "health: unavailable" >&2
@@ -63,7 +65,7 @@ case $1 in
         ;;
     start)
         [ -x "$local_dir/detect" ] || die "missing executable: $local_dir/detect"
-        [ -f "$local_dir/privacy-filter-nemotron-q8.gguf" ] || die "missing model in .local"
+        [ -f "$model" ] || die "missing model in .local"
         if [ "$login" = 1 ] && { [ -e "$login_link" ] || [ -L "$login_link" ]; }; then
             [ -L "$login_link" ] && [ "$(readlink "$login_link")" = "$plist" ] ||
                 die "login agent path already belongs to another file"
@@ -79,7 +81,7 @@ case $1 in
             plutil -insert Label -string "$label" "$file"
             plutil -insert ProgramArguments -array "$file"
             plutil -insert ProgramArguments.0 -string "$local_dir/detect" "$file"
-            plutil -insert ProgramArguments.1 -string "$local_dir/privacy-filter-nemotron-q8.gguf" "$file"
+            plutil -insert ProgramArguments.1 -string "$model" "$file"
             plutil -insert EnvironmentVariables -dictionary "$file"
             plutil -insert EnvironmentVariables.NEURALYZER_SERVE -string 1 "$file"
             plutil -insert EnvironmentVariables.NEURALYZER_LAUNCHD -string 1 "$file"
@@ -88,7 +90,7 @@ case $1 in
             plutil -insert Sockets.HTTP -dictionary "$file"
             plutil -insert Sockets.HTTP.SockFamily -string IPv4 "$file"
             plutil -insert Sockets.HTTP.SockNodeName -string 127.0.0.1 "$file"
-            plutil -insert Sockets.HTTP.SockServiceName -string 8787 "$file"
+            plutil -insert Sockets.HTTP.SockServiceName -string "$port" "$file"
         }
         make_plist "$tmp/cpu.plist" cpu
         make_plist "$tmp/gpu.plist" gpu

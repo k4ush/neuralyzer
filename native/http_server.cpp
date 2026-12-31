@@ -20,6 +20,7 @@ namespace {
 using json = nlohmann::json;
 constexpr size_t body_limit = max_body_bytes;
 constexpr size_t text_limit = 32000;
+constexpr int server_port = 8787;
 
 // Only the accept loop calls enqueue and on_idle. Don't unload while a
 // request is queued or running, or while any session still owns mappings.
@@ -57,7 +58,7 @@ public:
                 if (!expire_sessions() && managed && idle) close(svr_sock_.exchange(INVALID_SOCKET));
             });
         };
-        if (!managed) return bind_to_port("127.0.0.1", 8787);
+        if (!managed) return bind_to_port("127.0.0.1", server_port);
 
         int *fds = nullptr;
         size_t count = 0;
@@ -71,7 +72,7 @@ public:
         socklen_t length = sizeof(addr);
         if (getsockname(fd, reinterpret_cast<sockaddr *>(&addr), &length) ||
             addr.sin_family != AF_INET || addr.sin_addr.s_addr != htonl(INADDR_LOOPBACK) ||
-            addr.sin_port != htons(8787)) {
+            addr.sin_port != htons(server_port)) {
             close(fd);
             return false;
         }
@@ -108,7 +109,8 @@ bool valid_headers(const httplib::Request &req) {
         req.has_header("Content-Encoding") || req.has_header("Transfer-Encoding") ||
         req.has_header("Expect")) return false;
     const auto host = req.get_header_value("Host");
-    if (host != "127.0.0.1:8787" && host != "localhost:8787" &&
+    const std::string port_suffix = ":" + std::to_string(server_port);
+    if (host != "127.0.0.1" + port_suffix && host != "localhost" + port_suffix &&
         host != "127.0.0.1" && host != "localhost") return false;
     std::set<std::string> names;
     for (const auto &header : req.headers) {
