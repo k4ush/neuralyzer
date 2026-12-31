@@ -114,27 +114,27 @@ void iban(const std::string& s, size_t i, std::vector<Span>& spans) {
     if (remainder == 1) spans.push_back({i, end, "ACCOUNT"});
 }
 
-void credentials(const std::string& s, size_t i, std::vector<Span>& spans, size_t& covered) {
-    if (!boundary(s, i)) return;
+std::optional<size_t> credentials(const std::string& s, size_t i, std::vector<Span>& spans) {
+    if (!boundary(s, i)) return std::nullopt;
     size_t p = i;
     for (auto prefix : {std::string_view("api"), std::string_view("access"), std::string_view("secret")}) {
         if (!starts(s, i, prefix)) continue;
         p = i + prefix.size();
         if (p < s.size() && (s[p] == '_' || s[p] == '-' || s[p] == ' ')) ++p;
         std::string_view suffix = prefix == "access" ? "token" : "key";
-        if (!starts(s, p, suffix)) return;
+        if (!starts(s, p, suffix)) return std::nullopt;
         p += suffix.size();
         break;
     }
     if (p == i) {
-        if (!starts(s, i, "password")) return;
+        if (!starts(s, i, "password")) return std::nullopt;
         p += 8;
     }
     if (p < s.size() && (s[p] == '\'' || s[p] == '"')) ++p;
     skip_space(s, p);
-    if (p == s.size() || (s[p] != ':' && s[p] != '=')) return;
+    if (p == s.size() || (s[p] != ':' && s[p] != '=')) return std::nullopt;
     ++p; skip_space(s, p);
-    if (p == s.size()) return;
+    if (p == s.size()) return std::nullopt;
     size_t start = p;
     if (s[p] == '\'' || s[p] == '"') {
         char quote = s[p++];
@@ -145,7 +145,7 @@ void credentials(const std::string& s, size_t i, std::vector<Span>& spans, size_
         if (p < s.size()) ++p;
     } else while (p < s.size() && !space(s[p])) ++p;
     spans.push_back({start, p, "CREDENTIAL"});
-    covered = p;
+    return p;
 }
 
 void prefixed_credential(const std::string& s, size_t i, std::vector<Span>& spans) {
@@ -228,7 +228,9 @@ std::vector<Span> pattern_spans(const std::string& text) {
     for (size_t i = 0; i < text.size(); ++i) {
         account(text, i, spans);
         iban(text, i, spans);
-        if (i >= credential_end) credentials(text, i, spans, credential_end);
+        if (i >= credential_end) {
+            if (auto end = credentials(text, i, spans)) credential_end = *end;
+        }
         prefixed_credential(text, i, spans);
         phone(text, i, spans);
         numbers(text, i, spans);
