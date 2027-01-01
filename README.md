@@ -66,7 +66,9 @@ The flag locks scrubbing on for the whole run (🔒). Plain `pi` starts with scr
 
 If scrubbing fails, the extension blocks the request. If the local session expires, start a new Pi session.
 
-To scrub text requests through `claude-code`, use the [k4ush adapter fork](https://github.com/k4ush/pi-claude-code) with the payload hook. Older adapters are blocked while Neuralyzer is on. Images, attachments and unrecognized request fields are blocked rather than sent unchanged.
+For text chat, you can use Pi’s ChatGPT subscription (`openai-codex`), OpenRouter (Chat Completions or Anthropic Messages), or `claude-code` with the [k4ush adapter fork](https://github.com/k4ush/pi-claude-code). Older Claude Code adapters lack the hook Neuralyzer needs, so it blocks them. Click the shield beside a masked prompt to see what Pi sent.
+
+Neuralyzer blocks images, attachments, unknown request fields and lines longer than 32,000 characters. Some tool arguments and signed reasoning formats can also block a turn. Start a new session if Pi keeps replaying unsupported history.
 
 The extension covers supported chat requests only. Other extensions, tools and background tasks can send text independently. Pi history can contain the originals, and your provider can still link requests to your account.
 

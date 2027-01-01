@@ -1,0 +1,763 @@
+[
+  {
+    "name": "read",
+    "description": "Synthetic fixture text.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "path"
+      ],
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Synthetic fixture text."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "selector": {
+          "type": "string",
+          "description": "Synthetic fixture text."
+        },
+        "ranges": {
+          "type": "string",
+          "description": "Synthetic fixture text."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "bash",
+    "description": "Synthetic fixture text.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "command"
+      ],
+      "properties": {
+        "command": {
+          "type": "string",
+          "description": "Synthetic fixture text."
+        },
+        "timeout": {
+          "type": "number",
+          "description": "Synthetic fixture text."
+        }
+      }
+    }
+  },
+  {
+    "name": "edit",
+    "description": "Synthetic fixture text.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "files"
+      ],
+      "properties": {
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "path",
+              "tag"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^[^\\u0000-\\u001F\\u007F]+$"
+              },
+              "tag": {
+                "type": "string",
+                "pattern": "^[0-9A-Fa-f]{16}$"
+              },
+              "edits": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "startLine": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 100001,
+                      "description": "Synthetic fixture text."
+                    },
+                    "deleteCount": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 100000,
+                      "description": "Synthetic fixture text."
+                    },
+                    "newLines": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "maxItems": 100000,
+                      "description": "Synthetic fixture text."
+                    },
+                    "oldText": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "minItems": 1,
+                      "maxItems": 100000,
+                      "description": "Synthetic fixture text."
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "maxItems": 1000
+              },
+              "appendLines": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 100000,
+                "description": "Synthetic fixture text."
+              },
+              "finalNewline": {
+                "type": "string",
+                "enum": [
+                  "preserve",
+                  "present",
+                  "absent"
+                ],
+                "description": "Synthetic fixture text."
+              }
+            },
+            "additionalProperties": false
+          },
+          "minItems": 1,
+          "maxItems": 16
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "write",
+    "description": "Synthetic fixture text.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "path",
+        "content"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Synthetic fixture text."
+        },
+        "content": {
+          "type": "string",
+          "description": "Synthetic fixture text."
+        }
+      }
+    }
+  },
+  {
+    "name": "codemode",
+    "description": "Synthetic fixture text.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "code"
+      ],
+      "properties": {
+        "code": {
+          "type": "string",
+          "description": "Synthetic fixture text."
+        }
+      }
+    }
+  },
+  {
+    "name": "ast_grep",
+    "description": "Synthetic fixture text.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "pat"
+      ],
+      "properties": {
+        "pat": {
+          "type": "string",
+          "description": "Synthetic fixture text."
+        },
+        "path": {
+          "type": "string",
+          "description": "Synthetic fixture text."
+        },
+        "lang": {
+          "type": "string",
+          "description": "Synthetic fixture text."
+        },
+        "limit": {
+          "type": "number",
+          "description": "Synthetic fixture text."
+        },
+        "context": {
+          "type": "number",
+          "description": "Synthetic fixture text."
+        },
+        "strictness": {
+          "type": "string",
+          "description": "Synthetic fixture text."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "ask_user_question",
+    "description": "Synthetic fixture text.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "questions"
+      ],
+      "properties": {
+        "questions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "question",
+              "header",
+              "options"
+            ],
+            "properties": {
+              "question": {
+                "type": "string",
+                "description": "Synthetic fixture text."
+              },
+              "header": {
+                "type": "string",
+                "maxLength": 16,
+                "description": "Synthetic fixture text."
+              },
+              "options": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "label",
+                    "description"
+                  ],
+                  "properties": {
+                    "label": {
+                      "type": "string",
+                      "maxLength": 60,
+                      "description": "Synthetic fixture text."
+                    },
+                    "description": {
+                      "type": "string",
+                      "description": "Synthetic fixture text."
+                    },
+                    "preview": {
+                      "type": "string",
+                      "description": "Synthetic fixture text."
+                    }
+                  }
+                },
+                "minItems": 2,
+                "maxItems": 4,
+                "description": "Synthetic fixture text."
+              },
+              "multiSelect": {
+                "type": "boolean",
+                "default": false,
+                "description": "Synthetic fixture text."
+              }
+            }
+          },
+          "minItems": 1,
+          "maxItems": 4,
+          "description": "Synthetic fixture text."
+        }
+      }
+    }
+  },
+  {
+    "name": "intercom",
+    "description": "Synthetic fixture text.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "list-cwd",
+            "list-remote",
+            "send",
+            "ask",
+            "handover",
+            "reply",
+            "pending",
+            "status",
+            "cancel"
+          ],
+          "description": "Synthetic fixture text."
+        },
+        "to": {
+          "type": "string",
+          "description": "Synthetic fixture text."
+        },
+        "message": {
+          "type": "string",
+          "description": "Synthetic fixture text."
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "type",
+              "name",
+              "content"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "file",
+                  "snippet",
+                  "context"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "content": {
+                "type": "string"
+              },
+              "language": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "replyTo": {
+          "type": "string",
+          "description": "Synthetic fixture text."
+        },
+        "messageId": {
+          "type": "string",
+          "description": "Synthetic fixture text."
+        },
+        "supersedes": {
+          "type": "string",
+          "description": "Synthetic fixture text."
+        },
+        "retryOf": {
+          "type": "string",
+          "description": "Synthetic fixture text."
+        },
+        "cwd": {
+          "type": "string",
+          "description": "Synthetic fixture text."
+        },
+        "openProjectPaneIfMissing": {
+          "type": "boolean",
+          "description": "Synthetic fixture text."
+        },
+        "focus": {
+          "type": "boolean",
+          "description": "Synthetic fixture text."
+        },
+        "workspaceId": {
+          "type": "string",
+          "description": "Synthetic fixture text."
+        },
+        "tabId": {
+          "type": "string",
+          "description": "Synthetic fixture text."
+        },
+        "machine": {
+          "type": "string",
+          "description": "Synthetic fixture text."
+        },
+        "noWake": {
+          "type": "boolean",
+          "description": "Synthetic fixture text."
+        }
+      }
+    }
+  },
+  {
+    "name": "subagent",
+    "description": "Synthetic fixture text.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "run",
+            "interactive",
+            "status",
+            "list",
+            "init",
+            "send",
+            "wait",
+            "stop",
+            "resume"
+          ],
+          "description": "Synthetic fixture text.",
+          "default": "run"
+        },
+        "handle": {
+          "type": "string",
+          "description": "Synthetic fixture text."
+        },
+        "assignmentId": {
+          "type": "string",
+          "description": "Synthetic fixture text."
+        },
+        "message": {
+          "type": "string",
+          "description": "Synthetic fixture text."
+        },
+        "delivery": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "followUp"
+          ],
+          "description": "Synthetic fixture text."
+        },
+        "waitTimeoutMs": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 86400000,
+          "description": "Synthetic fixture text."
+        },
+        "agent": {
+          "type": "string",
+          "description": "Synthetic fixture text."
+        },
+        "task": {
+          "type": "string",
+          "description": "Synthetic fixture text."
+        },
+        "profile": {
+          "type": "string",
+          "enum": [
+            "quick",
+            "default",
+            "coder",
+            "reviewer",
+            "thinker",
+            "deep-thinker"
+          ],
+          "description": "Synthetic fixture text."
+        },
+        "model": {
+          "type": "string",
+          "description": "Synthetic fixture text."
+        },
+        "context": {
+          "type": "string",
+          "description": "Synthetic fixture text."
+        },
+        "tasks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "agent",
+              "task"
+            ],
+            "properties": {
+              "agent": {
+                "type": "string",
+                "description": "Synthetic fixture text."
+              },
+              "task": {
+                "type": "string",
+                "description": "Synthetic fixture text."
+              },
+              "profile": {
+                "type": "string",
+                "enum": [
+                  "quick",
+                  "default",
+                  "coder",
+                  "reviewer",
+                  "thinker",
+                  "deep-thinker"
+                ],
+                "description": "Synthetic fixture text."
+              },
+              "model": {
+                "type": "string",
+                "description": "Synthetic fixture text."
+              },
+              "cwd": {
+                "type": "string",
+                "description": "Synthetic fixture text."
+              },
+              "tools": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Synthetic fixture text."
+              },
+              "isolation": {
+                "type": "object",
+                "properties": {
+                  "noExtensions": {
+                    "type": "boolean"
+                  },
+                  "extensions": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Synthetic fixture text."
+                  },
+                  "noSkills": {
+                    "type": "boolean"
+                  },
+                  "noContextFiles": {
+                    "type": "boolean"
+                  },
+                  "noPromptTemplates": {
+                    "type": "boolean"
+                  },
+                  "noThemes": {
+                    "type": "boolean"
+                  },
+                  "noMcp": {
+                    "type": "boolean",
+                    "description": "Synthetic fixture text."
+                  }
+                }
+              }
+            }
+          },
+          "description": "Synthetic fixture text.",
+          "maxItems": 5
+        },
+        "chain": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "agent",
+              "task"
+            ],
+            "properties": {
+              "agent": {
+                "type": "string",
+                "description": "Synthetic fixture text."
+              },
+              "task": {
+                "type": "string",
+                "description": "Synthetic fixture text."
+              },
+              "profile": {
+                "type": "string",
+                "enum": [
+                  "quick",
+                  "default",
+                  "coder",
+                  "reviewer",
+                  "thinker",
+                  "deep-thinker"
+                ],
+                "description": "Synthetic fixture text."
+              },
+              "model": {
+                "type": "string",
+                "description": "Synthetic fixture text."
+              },
+              "cwd": {
+                "type": "string",
+                "description": "Synthetic fixture text."
+              },
+              "tools": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Synthetic fixture text."
+              },
+              "isolation": {
+                "type": "object",
+                "properties": {
+                  "noExtensions": {
+                    "type": "boolean"
+                  },
+                  "extensions": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Synthetic fixture text."
+                  },
+                  "noSkills": {
+                    "type": "boolean"
+                  },
+                  "noContextFiles": {
+                    "type": "boolean"
+                  },
+                  "noPromptTemplates": {
+                    "type": "boolean"
+                  },
+                  "noThemes": {
+                    "type": "boolean"
+                  },
+                  "noMcp": {
+                    "type": "boolean",
+                    "description": "Synthetic fixture text."
+                  }
+                }
+              }
+            }
+          },
+          "description": "Synthetic fixture text.",
+          "maxItems": 5
+        },
+        "agentScope": {
+          "type": "string",
+          "enum": [
+            "user",
+            "project",
+            "both"
+          ],
+          "description": "Synthetic fixture text.",
+          "default": "user"
+        },
+        "confirmProjectAgents": {
+          "type": "boolean",
+          "description": "Synthetic fixture text."
+        },
+        "cwd": {
+          "type": "string",
+          "description": "Synthetic fixture text."
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Synthetic fixture text."
+        },
+        "isolation": {
+          "type": "object",
+          "properties": {
+            "noExtensions": {
+              "type": "boolean"
+            },
+            "extensions": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Synthetic fixture text."
+            },
+            "noSkills": {
+              "type": "boolean"
+            },
+            "noContextFiles": {
+              "type": "boolean"
+            },
+            "noPromptTemplates": {
+              "type": "boolean"
+            },
+            "noThemes": {
+              "type": "boolean"
+            },
+            "noMcp": {
+              "type": "boolean",
+              "description": "Synthetic fixture text."
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "background_shell",
+    "description": "Synthetic fixture text.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "command"
+      ],
+      "properties": {
+        "command": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  },
+  {
+    "name": "schedule_wakeup",
+    "description": "Synthetic fixture text.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "seconds",
+        "reminder"
+      ],
+      "properties": {
+        "seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483
+        },
+        "reminder": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  },
+  {
+    "name": "verbatim_recall_history",
+    "description": "Synthetic fixture text.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "query"
+      ],
+      "properties": {
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Synthetic fixture text."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50,
+          "description": "Synthetic fixture text."
+        },
+        "caseSensitive": {
+          "type": "boolean",
+          "description": "Synthetic fixture text."
+        }
+      }
+    }
+  }
+]

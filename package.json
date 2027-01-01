@@ -16,6 +16,9 @@
   ],
   "files": [
     "pi/neuralyzer.ts",
+    "pi/scrubber.ts",
+    "pi/codex.ts",
+    "pi/openrouter.ts",
     "pi/guard.mjs",
     "pi/guard.d.mts"
   ],

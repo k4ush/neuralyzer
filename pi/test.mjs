@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import neuralyzer from './neuralyzer.ts';
 
 const ID = 'a'.repeat(64);
@@ -185,6 +186,53 @@ test('fails closed on unreviewed Claude Code fields and signed thinking that wou
   });
 });
 
+
+test('a provider switch replays masked history, native tools and signed thinking safely', async () => {
+  const tools = JSON.parse(readFileSync(new URL('../tests/pi-real/tools.json', import.meta.url), 'utf8'));
+  assert.equal(tools.length, 12);
+  const codex = { provider: 'openai-codex', api: 'openai-codex-responses' };
+  const chat = { provider: 'openrouter', api: 'openai-completions' };
+  const anthropic = { provider: 'openrouter', api: 'anthropic-messages' };
+  const call = 'call_0123456789abcdef0123456789abcdef';
+  const ids = [call, `${call.slice(0, 31)}_12edf9n1`, `${call}_fc_${'a'.repeat(23)}`];
+  const detector = (url, opts) => {
+    if (url.endsWith('/scrub') && ids.includes(JSON.parse(opts.body).text)) return Promise.resolve(Response.json({ text: '[TOKEN_1]' }));
+    return fakeFetch(url, opts);
+  };
+  await withFixture(detector, async f => {
+    const user = { role: 'user', content: 'Email PRIVATE' };
+    f.branch.push({ type: 'message', id: 'p1', message: user });
+    const result = await f.run({ model: 'gpt-6.3-astra', input: [
+      { type: 'additional_tools', role: 'developer', tools: tools.map(t => ({ type: 'function', ...t })) }, user,
+    ], include: ['reasoning.encrypted_content'], text: { verbosity: 'low' }, parallel_tool_calls: true }, codex);
+    assert.equal(result.input[1].content, 'Email [PERSON_1]');
+    assert.equal(result.input[0].tools.length, 12);
+    const args = { path: 'PRIVATE', offset: 3 };
+    const replay = await f.run({ model: 'openai/gpt-4.1-mini', tools: tools.map(t => ({ type: 'function', function: t })), messages: [
+      user, { role: 'assistant', content: null, tool_calls: [{ id: ids[1], type: 'function', function: { name: 'read', arguments: JSON.stringify(args) } }] },
+      { role: 'tool', tool_call_id: ids[1], content: 'PRIVATE result' },
+    ] }, chat);
+    assert.equal(replay.messages[2].content, '[PERSON_1] result');
+    assert.equal(replay.messages[2].tool_call_id, ids[1]);
+    const request = { model: 'anthropic/claude-sonnet-4.6', max_tokens: 4096,
+      betas: ['mid-conversation-output-config-2026-07-01', 'thinking-binding-controls-2026-08-01'],
+      thinking: { type: 'adaptive', display: 'summarized', block_binding: { prefix_mismatch_behavior: 'drop_block' } },
+      tools: tools.map(t => ({ name: t.name, description: t.description, input_schema: t.parameters, eager_input_streaming: true })),
+      messages: [user, { role: 'assistant', content: [
+        { type: 'thinking', thinking: 'PRIVATE', signature: 'YWJjZA==.routing' },
+        { type: 'tool_use', id: ids[2], name: 'read', input: args },
+      ] }, { role: 'user', content: [{ type: 'tool_result', tool_use_id: ids[2], content: 'PRIVATE result' }] }],
+    };
+    const routed = await f.run(request, anthropic);
+    assert.deepEqual(routed.messages[1].content, [{ type: 'tool_use', id: ids[2], name: 'read', input: { path: '[PERSON_1]', offset: 3 } }]);
+    assert.equal(routed.messages[2].content[0].content, '[PERSON_1] result');
+    assert.equal(routed.tools.length, 12);
+    assert.equal(f.entries.length, 1);
+    assert.equal(f.aborted(), false);
+    assert.deepEqual(await f.run({ ...request, betas: ['PRIVATE'] }, anthropic), {});
+    assert.equal(f.aborted(), true);
+  });
+});
 
 test('rejects unsupported binary, malformed fields, unsafe identifiers and oversized text', async () => {
   const call = args => ({ model: 'm', messages: [{ role: 'assistant', content: null, tool_calls: [{ id: 'id', type: 'function', function: { name: 'f', arguments: args } }] }] });
@@ -437,7 +485,38 @@ test('rejects numeric arguments and schema values other than protocol constraint
   for (const payload of [call(123), call(0), call([1]), schema({ default: 123 }), schema({ enum: [123] }), schema({ examples: [123] }), schema({ properties: { minimum: 123 } })]) {
     await withFixture(fakeFetch, async f => assert.deepEqual(await f.run(payload), {}));
   }
-  await withFixture(fakeFetch, async f => assert.deepEqual(await f.run(schema({ type: 'string', minLength: 1 })), {}));
+  const valid = { type: 'object', properties: {
+    paths: { type: 'array', minItems: 1, maxItems: 16, items: { type: 'string', minLength: 1, maxLength: 256 } },
+    startLine: { type: 'integer', minimum: 0, maximum: 100001 },
+  } };
+  await withFixture(fakeFetch, async f => assert.deepEqual(await f.run(schema(valid)), schema(valid)));
+  for (const invalid of [{ minLength: -1 }, { maxItems: 1.5 }, { minimum: 123456789012 }, { default: { minimum: 123 } }]) {
+    await withFixture(fakeFetch, async f => assert.deepEqual(await f.run(schema(invalid)), {}));
+  }
+});
+
+test('Claude accepts native tool controls, not arbitrary numeric data or unexpected fields', async () => {
+  const call = (name, input) => ({ model: 'claude-opus-5-5', max_tokens: 4096, messages: [
+    { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_1', name: `mcp__pi__${name}`, input }] },
+  ] });
+  await withFixture(fakeFetch, async f => {
+    const read = call('read', { path: 'PRIVATE', offset: 5, limit: 100 });
+    assert.deepEqual(await f.run(read, claudeCode), call('read', { path: '[PERSON_1]', offset: 5, limit: 100 }));
+    const edit = call('edit', { files: [{ edits: [{ startLine: 100, deleteCount: 1 }] }] });
+    assert.deepEqual(await f.run(edit, claudeCode), edit);
+  });
+  for (const bad of [call('read', { offset: 123456789012 }), call('other', { offset: 1 }), call('edit', { nested: { startLine: 1 } })]) {
+    await withFixture(fakeFetch, async f => assert.deepEqual(await f.run(bad, claudeCode), {}));
+  }
+});
+
+test('long system text is scrubbed in complete lines without losing aliases or the suffix', async () => {
+  await withFixture(fakeFetch, async f => {
+    const instructions = 'Line of text.\n'.repeat(2500) + 'Email PRIVATE';
+    const body = { model: 'claude-opus-5-5', max_tokens: 4096, system: [{ type: 'text', text: instructions }], messages: [{role:'user', content:'hello'}] };
+    const result = await f.run(body, claudeCode);
+    assert.equal(result.system[0].text, instructions.replace('PRIVATE', '[PERSON_1]'));
+  });
 });
 
 test('retries failed session creation', async () => {
