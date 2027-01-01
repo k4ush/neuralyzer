@@ -25,6 +25,7 @@ function fixture(t, { version, locked }) {
     on(name, handler) { handlers[name] = handler; }, registerFlag() {}, getFlag: () => locked,
     registerCommand(name, command) { commands[name] = command; }, registerShortcut() {},
     getCommands: () => [{ source: 'extension', name: 'neuralyzer' }],
+    events: { emit() {} },
   };
   const ctx = {
     hasUI: true, mode: 'tui', isIdle: () => true, hasPendingMessages: () => false,
@@ -33,6 +34,7 @@ function fixture(t, { version, locked }) {
     ui: {
       setStatus(key, text) { statuses.push(text); }, notify(message) { notices.push(message); },
       select: async () => selection, confirm: async () => true,
+      theme: { fg: (_color, text) => text },
     },
   };
   createNeuralyzer(async () => version)(pi);
@@ -50,7 +52,7 @@ for (const version of ['1.0.0', '1.11.9', undefined]) {
     const f = fixture(t, { version, locked: true });
     await f.start();
     assert.match(f.notices[0], /needs Pi 1\.12\.0 or later/);
-    assert.match(f.statuses.at(-1), /⛔ Neuralyzer: Blocked · Locked/);
+    assert.match(f.statuses.at(-1), /^🛡️ Blocked · Locked$/);
     assert.deepEqual(await f.send(), {});
     assert.equal(f.aborted(), true);
     assert.deepEqual(f.calls, []);

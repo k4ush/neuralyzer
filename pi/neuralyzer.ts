@@ -574,7 +574,7 @@ type ProtectionState =
   | { kind: "unsupported-locked"; message: string }
   | { kind: "closed" };
 
-const icons = { Checking: "…", On: "🛡️", Off: "🚫", Unavailable: "⚠️", Blocked: "⛔" };
+const icons = { Checking: "…", On: "✓", Off: "🚫", Unavailable: "⚠️", Blocked: "⛔" };
 
 const isLocked = (state: ProtectionState) =>
   (state.kind === "active" && state.locked) || state.kind === "unsupported-locked";
@@ -636,10 +636,11 @@ function configureNeuralyzer(pi: ExtensionAPI, hostVersion: () => Promise<string
       const locked = isLocked(protection);
       const hidden = visibility === "none" || (shown === "Off" && visibility !== "all");
       const icon = locked && shown === "On" ? "🔒" : icons[shown];
-      const label = shown === "Off" ? icons.Off :
-        `${icon} Neuralyzer: ${shown}${locked ? " · Locked" : ""}`;
+      const state = `${shown}${locked ? " · Locked" : ""}`;
+      const text = hidden ? undefined : `🛡️ ${ctx.ui.theme.fg("dim", state)}`;
       // The minimal footer puts priority statuses on its first line.
-      ctx.ui.setStatus("priority:neuralyzer", hidden ? undefined : label);
+      ctx.ui.setStatus("priority:neuralyzer", text);
+      if (text !== undefined) pi.events.emit("status:variants", { key: "priority:neuralyzer", text, variants: [`🛡️${icon}`] });
     } catch { /* Session was replaced. */ }
   }
 

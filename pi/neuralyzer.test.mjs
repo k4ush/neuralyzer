@@ -37,7 +37,7 @@ function fixture(t, { locked = false, shortcut, config, ready = true, visibility
     rmSync(agentDir, { recursive: true, force: true });
   });
 
-  const handlers = {}, flags = {}, commands = {}, shortcuts = {}, statuses = [], calls = [], notices = [];
+  const handlers = {}, flags = {}, commands = {}, shortcuts = {}, statuses = [], events = [], statusCalls = [], calls = [], notices = [];
   let selection, confirmation = false, confirms = 0, selects = 0, aborted = false;
   let fetchFailure = false, onSelect, onConfirm;
   globalThis.fetch = async (url, options = {}) => {
@@ -47,6 +47,7 @@ function fixture(t, { locked = false, shortcut, config, ready = true, visibility
     throw new Error('synthetic network failure');
   };
   const pi = {
+    events: { emit(name, payload) { events.push({ name, payload }); statusCalls.push({ name, payload }); } },
     on(name, handler) { handlers[name] = handler; },
     registerFlag(name, options) { flags[name] = options; },
     getFlag(name) { return name === 'neuralyzer' && locked; },
@@ -60,7 +61,7 @@ function fixture(t, { locked = false, shortcut, config, ready = true, visibility
     abort() { aborted = true; },
     ui: {
       theme: { bold: text => `<bold>${text}</bold>`, fg: (color, text) => `<${color}>${text}</${color}>` },
-      setStatus(key, text) { statuses.push({ key, text }); },
+      setStatus(key, text) { statuses.push({ key, text }); statusCalls.push({ key, text }); },
       async select() { selects++; await onSelect?.(); return selection; },
       async confirm() { confirms++; await onConfirm?.(); return confirmation; },
       notify(message) { notices.push(message); },
@@ -68,7 +69,7 @@ function fixture(t, { locked = false, shortcut, config, ready = true, visibility
   };
   (version === '1.12.0' ? neuralyzer : createNeuralyzer(async () => version))(pi);
   return {
-    pi, flags, commands, shortcuts, statuses, calls, notices, ctx,
+    pi, flags, commands, shortcuts, statuses, events, statusCalls, calls, notices, ctx,
     start: (reason = 'startup') => handlers.session_start({ reason }, ctx),
     stop: (reason = 'quit') => handlers.session_shutdown({ reason }, ctx),
     reload: async () => {
@@ -100,7 +101,7 @@ function fixture(t, { locked = false, shortcut, config, ready = true, visibility
 function status(f, state) {
   const last = f.statuses.at(-1);
   assert.equal(last?.key, 'priority:neuralyzer');
-  assert.match(last.text, /neuralyzer/i);
+  assert.match(last.text, /^🛡️ /);
   assert.match(last.text, new RegExp(state, 'i'));
 }
 
@@ -178,12 +179,50 @@ test('none hides even failures without weakening locked mode', async t => {
   assert.deepEqual(await f.request(), {});
   assert.ok(f.aborted);
   assert.ok(f.statuses.every(status => status.text === undefined));
+  assert.deepEqual(f.events, []);
 });
 
-test('all shows only an disabled icon when disabled', async t => {
+test('all shows the disabled state', async t => {
   const f = fixture(t, { visibility: 'all' });
   await f.start();
-  assert.equal(f.statuses.at(-1).text, '🚫');
+  assert.equal(f.statuses.at(-1).text, '🛡️ <dim>Off</dim>');
+});
+
+test('footer emits narrow variants immediately after visible statuses', async t => {
+  const f = fixture(t, { visibility: 'all' });
+  await f.start();
+  f.choose('On');
+  await f.command();
+  f.failFetch();
+  await f.request();
+  f.setLocked(true);
+  await f.start();
+  await f.request();
+  await f.stop();
+
+  const pairs = [
+    ['Off', '🚫'], ['Checking', '…'], ['On', '✓'], ['Blocked', '⛔'],
+    ['Checking · Locked', '…'], ['Unavailable · Locked', '⚠️'], ['Blocked · Locked', '⛔'],
+  ];
+  assert.deepEqual(f.statusCalls, [
+    ...pairs.flatMap(([state, icon]) => {
+      const text = `🛡️ <dim>${state}</dim>`;
+      return [
+        { key: 'priority:neuralyzer', text },
+        { name: 'status:variants', payload: { key: 'priority:neuralyzer', text, variants: [`🛡️${icon}`] } },
+      ];
+    }),
+    { key: 'priority:neuralyzer', text: undefined },
+  ]);
+});
+
+test('locked On emits a lock variant', async t => {
+  const f = fixture(t, { locked: true });
+  await f.start();
+  assert.deepEqual(f.events.at(-1), {
+    name: 'status:variants',
+    payload: { key: 'priority:neuralyzer', text: '🛡️ <dim>On · Locked</dim>', variants: ['🛡️🔒'] },
+  });
 });
 
 test('turning on checks health with GET, with no default shortcut', async t => {
@@ -199,10 +238,10 @@ test('turning on checks health with GET, with no default shortcut', async t => {
 test('footer distinguishes active, blocked and unloaded states', async t => {
   const f = fixture(t);
   await turnOn(f);
-  assert.equal(f.statuses.at(-1).text, '🛡️ Neuralyzer: On');
+  assert.equal(f.statuses.at(-1).text, '🛡️ <dim>On</dim>');
   f.failFetch();
   await f.request();
-  assert.equal(f.statuses.at(-1).text, '⛔ Neuralyzer: Blocked');
+  assert.equal(f.statuses.at(-1).text, '🛡️ <dim>Blocked</dim>');
   await f.stop();
   assert.equal(f.statuses.at(-1).text, undefined);
 });
@@ -231,7 +270,7 @@ test('turning off requires confirmation, bypasses requests, and can be turned on
   f.confirm(true);
   await f.command();
   assert.equal(f.confirms, 2);
-  assert.equal(f.statuses.at(-1).text, '🚫');
+  assert.equal(f.statuses.at(-1).text, '🛡️ <dim>Off</dim>');
   f.failFetch();
   const callsBefore = f.calls.length;
   assert.equal(await f.request(), undefined);
@@ -259,14 +298,14 @@ test('canceling the selection leaves Neuralyzer on', async t => {
 test('--neuralyzer locks protection on even if disabling is confirmed', async t => {
   const f = fixture(t, { locked: true });
   await f.start();
-  assert.equal(f.statuses.at(-1).text, '🔒 Neuralyzer: On · Locked');
+  assert.equal(f.statuses.at(-1).text, '🛡️ <dim>On · Locked</dim>');
   f.choose('Off');
   f.confirm(true);
   await f.command();
   status(f, 'locked');
   f.failFetch();
   assert.deepEqual(await f.request(), {});
-  assert.equal(f.statuses.at(-1).text, '⛔ Neuralyzer: Blocked · Locked');
+  assert.equal(f.statuses.at(-1).text, '🛡️ <dim>Blocked · Locked</dim>');
   assert.equal(f.aborted, true);
 });
 
@@ -449,10 +488,10 @@ test('session_start clears prior prompt marks while preserving reference, versio
 
 test('/neuralyzer respects --neuralyzer set while its dialog is open', async t => {
   const cases = [
-    { name: 'Off selected during select', when: 'select', selection: 'Off', version: '1.12.0', confirms: 0, mode: 'locked', status: '🔒 Neuralyzer: On · Locked', healthCalls: 1, notices: [] },
-    { name: 'Off confirmed during confirm', when: 'confirm', selection: 'Off', version: '1.12.0', confirms: 1, mode: 'locked', status: '🔒 Neuralyzer: On · Locked', healthCalls: 1, notices: [] },
-    { name: 'On selected on supported host', when: 'select', selection: 'On', version: '1.12.0', confirms: 0, mode: 'locked', status: '🔒 Neuralyzer: On · Locked', healthCalls: 1, notices: [] },
-    { name: 'On selected on unsupported host', when: 'select', selection: 'On', version: '1.0.0', confirms: 0, mode: 'blocked', status: '⛔ Neuralyzer: Blocked · Locked', healthCalls: 0, notices: ['Neuralyzer needs Pi 1.12.0 or later (found 1.0.0). Requests are blocked for this run.'] },
+    { name: 'Off selected during select', when: 'select', selection: 'Off', version: '1.12.0', confirms: 0, mode: 'locked', status: '🛡️ <dim>On · Locked</dim>', healthCalls: 1, notices: [] },
+    { name: 'Off confirmed during confirm', when: 'confirm', selection: 'Off', version: '1.12.0', confirms: 1, mode: 'locked', status: '🛡️ <dim>On · Locked</dim>', healthCalls: 1, notices: [] },
+    { name: 'On selected on supported host', when: 'select', selection: 'On', version: '1.12.0', confirms: 0, mode: 'locked', status: '🛡️ <dim>On · Locked</dim>', healthCalls: 1, notices: [] },
+    { name: 'On selected on unsupported host', when: 'select', selection: 'On', version: '1.0.0', confirms: 0, mode: 'blocked', status: '🛡️ <dim>Blocked · Locked</dim>', healthCalls: 0, notices: ['Neuralyzer needs Pi 1.12.0 or later (found 1.0.0). Requests are blocked for this run.'] },
   ];
   for (const c of cases) await t.test(c.name, async t => {
     const f = fixture(t, { locked: false, version: c.version });
@@ -501,7 +540,7 @@ test('stale /health probe does not overwrite concurrent status changes or re-ren
   const cases = [
     {
       name: 'Blocked kept when passing /health fetch resolves late',
-      expected: '⛔ Neuralyzer: Blocked',
+      expected: '🛡️ <dim>Blocked</dim>',
       run: async (f, d, jsonD, healthStarted) => {
         await f.start();
         f.choose('On');
@@ -509,7 +548,7 @@ test('stale /health probe does not overwrite concurrent status changes or re-ren
         await healthStarted.promise;
         f.failFetch();
         await f.request();
-        assert.equal(f.statuses.at(-1)?.text, '⛔ Neuralyzer: Blocked');
+        assert.equal(f.statuses.at(-1)?.text, '🛡️ <dim>Blocked</dim>');
         const before = f.statuses.length;
         d.resolve(Response.json({ ready: true }));
         await pending;
@@ -518,7 +557,7 @@ test('stale /health probe does not overwrite concurrent status changes or re-ren
     },
     {
       name: 'Blocked kept when failing /health fetch rejects late',
-      expected: '⛔ Neuralyzer: Blocked',
+      expected: '🛡️ <dim>Blocked</dim>',
       run: async (f, d, jsonD, healthStarted) => {
         await f.start();
         f.choose('On');
@@ -526,7 +565,7 @@ test('stale /health probe does not overwrite concurrent status changes or re-ren
         await healthStarted.promise;
         f.failFetch();
         await f.request();
-        assert.equal(f.statuses.at(-1)?.text, '⛔ Neuralyzer: Blocked');
+        assert.equal(f.statuses.at(-1)?.text, '🛡️ <dim>Blocked</dim>');
         const before = f.statuses.length;
         d.reject(new Error('late health failure'));
         await pending;
@@ -535,7 +574,7 @@ test('stale /health probe does not overwrite concurrent status changes or re-ren
     },
     {
       name: 'Blocked kept when passing response.json() resolves late',
-      expected: '⛔ Neuralyzer: Blocked',
+      expected: '🛡️ <dim>Blocked</dim>',
       run: async (f, d, jsonD, healthStarted, jsonStarted) => {
         await f.start();
         f.choose('On');
@@ -545,7 +584,7 @@ test('stale /health probe does not overwrite concurrent status changes or re-ren
         await jsonStarted.promise;
         f.failFetch();
         await f.request();
-        assert.equal(f.statuses.at(-1)?.text, '⛔ Neuralyzer: Blocked');
+        assert.equal(f.statuses.at(-1)?.text, '🛡️ <dim>Blocked</dim>');
         const before = f.statuses.length;
         jsonD.resolve({ ready: true });
         await pending;
@@ -555,14 +594,14 @@ test('stale /health probe does not overwrite concurrent status changes or re-ren
     {
       name: 'On from request kept when stale /health fetch rejects late',
       succeedRequests: true,
-      expected: '🛡️ Neuralyzer: On',
+      expected: '🛡️ <dim>On</dim>',
       run: async (f, d, jsonD, healthStarted) => {
         await f.start();
         f.choose('On');
         const pending = f.command();
         await healthStarted.promise;
         await f.request();
-        assert.equal(f.statuses.at(-1)?.text, '🛡️ Neuralyzer: On');
+        assert.equal(f.statuses.at(-1)?.text, '🛡️ <dim>On</dim>');
         const before = f.statuses.length;
         d.reject(new Error('late health failure'));
         await pending;
@@ -572,7 +611,7 @@ test('stale /health probe does not overwrite concurrent status changes or re-ren
     {
       name: 'reload -> Off -> On keeps newer On over stale failing /health',
       secondHealth: Response.json({ ready: true }),
-      expected: '🛡️ Neuralyzer: On',
+      expected: '🛡️ <dim>On</dim>',
       run: async (f, d, jsonD, healthStarted) => {
         await f.start();
         f.choose('On');
@@ -587,7 +626,7 @@ test('stale /health probe does not overwrite concurrent status changes or re-ren
         await f.command();
         f.choose('On');
         await f.command();
-        assert.equal(f.statuses.at(-1)?.text, '🛡️ Neuralyzer: On');
+        assert.equal(f.statuses.at(-1)?.text, '🛡️ <dim>On</dim>');
         const before = f.statuses.length;
         d.reject(new Error('stale failure'));
         await first;
@@ -597,7 +636,7 @@ test('stale /health probe does not overwrite concurrent status changes or re-ren
     {
       name: 'reload -> Off -> On keeps newer Unavailable over stale passing /health',
       secondHealth: Response.json({ ready: false }),
-      expected: '⚠️ Neuralyzer: Unavailable',
+      expected: '🛡️ <dim>Unavailable</dim>',
       run: async (f, d, jsonD, healthStarted) => {
         await f.start();
         f.choose('On');
@@ -611,7 +650,7 @@ test('stale /health probe does not overwrite concurrent status changes or re-ren
         await f.command();
         f.choose('On');
         await f.command();
-        assert.equal(f.statuses.at(-1)?.text, '⚠️ Neuralyzer: Unavailable');
+        assert.equal(f.statuses.at(-1)?.text, '🛡️ <dim>Unavailable</dim>');
         const before = f.statuses.length;
         d.resolve(Response.json({ ready: true }));
         await first;
