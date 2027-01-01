@@ -141,11 +141,6 @@ bool valid_headers(const httplib::Request &req) {
     return true;
 }
 
-struct ChatInput {
-    std::string text;
-    bool stream;
-};
-
 std::optional<ChatInput> chat_text(const json &body) {
     if (body.contains("attachments")) return std::nullopt;
     if (!body.contains("model") || body["model"] != "neuralyzer" ||
@@ -171,7 +166,6 @@ std::optional<ChatInput> chat_text(const json &body) {
             text += part["text"].get<std::string>();
         }
     } else return std::nullopt;
-    if (!valid_text(text)) return std::nullopt;
     return ChatInput{std::move(text), stream};
 }
 
@@ -190,6 +184,14 @@ void chat_reply(httplib::Response &res, const std::string &text, bool stream) {
     output += "data: " + base.dump() + "\n\ndata: [DONE]\n\n";
     res.set_content(output, "text/event-stream");
 }
+} // namespace
+
+int validate_chat_request(const nlohmann::json &body, ChatInput &out) {
+    auto chat = chat_text(body);
+    if (!chat) return 400;
+    if (!valid_text(chat->text)) return 413;
+    out = std::move(*chat);
+    return 0;
 }
 
 extern "C" int neuralyzer_http_serve(pf_ctx *model) {
@@ -259,11 +261,11 @@ extern "C" int neuralyzer_http_serve(pf_ctx *model) {
             reply(res, {{"text", result}});
         }));
         server.Post("/v1/chat/completions", post([&](const json &body, const std::optional<SessionId> &id, httplib::Response &res) {
-            auto chat = chat_text(body);
-            if (!chat) { fail(res); return; }
+            ChatInput chat;
+            if (const int status = validate_chat_request(body, chat)) { fail(res, status); return; }
             std::string result;
-            { std::lock_guard<std::mutex> lock(model_mutex); result = scrub_text(detector, chat->text, id); }
-            chat_reply(res, result, chat->stream);
+            { std::lock_guard<std::mutex> lock(model_mutex); result = scrub_text(detector, chat.text, id); }
+            chat_reply(res, result, chat.stream);
         }));
         server.Delete("/sessions", [&](const httplib::Request &req, httplib::Response &res) {
             auto id = session_header(req);

@@ -2,6 +2,17 @@
 #define NEURALYZER_HTTP_SERVER_H
 
 #ifdef __cplusplus
+#include <json.hpp>
+#include <string>
+
+struct ChatInput {
+    std::string text;
+    bool stream;
+};
+
+// Pure request validator for POST /v1/chat/completions, exposed for http_server_test.cpp.
+int validate_chat_request(const nlohmann::json &body, ChatInput &out);
+
 extern "C" {
 #endif
 

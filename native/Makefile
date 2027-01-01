@@ -33,3 +33,5 @@ test:
 	$(LOCAL)/detection_test
 	clang -O2 -I$(LOCAL)/engine/include detector.c detector_test.c -o $(LOCAL)/detector_test
 	$(LOCAL)/detector_test
+	clang++ $(FLAGS) http_server.cpp detection.cpp sessions.cpp http_server_test.cpp $(LIBS) $(FRAMEWORKS) -o $(LOCAL)/http_server_test
+	$(LOCAL)/http_server_test
