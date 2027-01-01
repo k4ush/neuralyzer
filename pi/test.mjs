@@ -108,6 +108,83 @@ test('sanitizes supported Anthropic and Responses text shapes', async () => {
       { model: 'm', instructions: '[PERSON_1]', input: [{ role: 'user', content: [{ type: 'input_text', text: '[PERSON_1]' }] }, { type: 'function_call_output', call_id: 'id', output: '[PERSON_1]' }] });
   });
 });
+const claudeCode = { provider: 'claude-code', api: 'claude-code-stream-json-on-payload-v1', baseUrl: 'process://claude-code' };
+const cache = { type: 'ephemeral', ttl: '1h' };
+const effort = { effort: 'medium' };
+const billing = 'x-anthropic-billing-header: cc_version=2.1.352.34c; cc_entrypoint=pi-agent;';
+
+test('scrubs Claude Code native messages, tools and history without changing the transcript', async () => {
+  const nativeToolId = 'toolu_01mAvFdrdn44jWkEbNpB5VJ7';
+  const detectProtocolTokens = (url, options) => {
+    if (url.endsWith('/scrub') && [nativeToolId, 'mcp__pi__read'].includes(JSON.parse(options.body).text)) {
+      return Promise.resolve(Response.json({ text: '[TOKEN_1]' }));
+    }
+    return fakeFetch(url, options);
+  };
+  const payload = {
+    model: 'claude-sonnet-4-6', max_tokens: 2048, stream: true,
+    metadata: { user_id: JSON.stringify({ device_id: 'a'.repeat(64), account_uuid: '', session_id: '00000000-0000-0000-0000-000000000000', cc_entrypoint: 'pi-agent' }) },
+    thinking: { type: 'adaptive', display: 'updates' },
+    context_management: { edits: [{ type: 'clear_thinking_20251015', keep: 'all' }] }, output_config: effort,
+    system: [{ type: 'text', text: billing }, { type: 'text', text: 'PRIVATE instructions', cache_control: cache }],
+    messages: [
+      { role: 'user', content: [{ type: 'text', text: 'Previous PRIVATE message' }] },
+      { role: 'assistant', content: [
+        { type: 'thinking', thinking: 'plan', signature: 'YWJjZA==' },
+        { type: 'tool_use', id: nativeToolId, name: 'mcp__pi__read', input: { term: 'PRIVATE' } },
+      ] },
+      { role: 'user', content: [
+        { type: 'tool_result', tool_use_id: nativeToolId, content: [{ type: 'text', text: 'PRIVATE result' }] },
+        { type: 'text', text: 'Email PRIVATE', cache_control: cache },
+      ] },
+      { role: 'system', output_config: effort, content: [{ type: 'text', text: 'PRIVATE reminder', cache_control: cache }] },
+    ],
+    tools: [{ name: 'mcp__pi__read', description: 'Find PRIVATE', input_schema: { type: 'object', properties: { term: { type: 'string', description: 'Search PRIVATE' } } }, cache_control: cache, defer_loading: true }],
+  };
+  await withFixture(detectProtocolTokens, async f => {
+    f.branch.push({ id: 'latest', type: 'message', message: { role: 'user', content: 'Email PRIVATE' } });
+    const original = structuredClone(payload);
+    const masked = await f.run(payload, claudeCode);
+    assert.deepEqual(masked, JSON.parse(JSON.stringify(original).replaceAll('PRIVATE', '[PERSON_1]')));
+    assert.deepEqual(payload, original);
+    assert.equal(f.aborted(), false);
+    assert.deepEqual(f.entries, [{ type: 'neuralyzer-masked', data: { messageId: 'latest', masked: 'Email [PERSON_1]' } }]);
+    const restored = await f.end({ role: 'assistant', content: [{ type: 'text', text: 'Hello [PERSON_1]' }] });
+    assert.equal(restored.message.content[0].text, 'Hello PRIVATE');
+  });
+});
+test('does not forward overridden metadata values from the CLI body', async () => {
+  const metadata = '{"account_uuid":"PRIVATE","device_id":"' + 'a'.repeat(64) + '","account_uuid":"","session_id":"00000000-0000-0000-0000-000000000000","cc_entrypoint":"pi-agent"}';
+  const body = { model: 'claude-sonnet-4-6', max_tokens: 2048, metadata: { user_id: metadata }, messages: [{ role: 'user', content: 'hello' }] };
+  await withFixture(fakeFetch, async f => {
+    const masked = await f.run(body, claudeCode);
+    assert.equal(JSON.parse(masked.metadata.user_id).account_uuid, '');
+    assert.doesNotMatch(masked.metadata.user_id, /PRIVATE/);
+    assert.equal(f.aborted(), false);
+  });
+});
+
+
+test('fails closed on unreviewed Claude Code fields and signed thinking that would need masking', async () => {
+  const prompt = { role: 'user', content: 'Email PRIVATE' };
+  const payload = { model: 'claude-sonnet-4-6', max_tokens: 2048, messages: [prompt] };
+  const history = block => ({ ...payload, messages: [prompt, { role: 'assistant', content: [block] }] });
+  const cases = [
+    { ...payload, metadata: { user_id: 'PRIVATE' } },
+    { ...payload, context_management: { edits: [{ type: 'clear_thinking_20251015', keep: 'PRIVATE' }] } },
+    { ...payload, system: [{ type: 'text', text: `${billing} PRIVATE`, cache_control: { ...cache, ttl: 'PRIVATE' } }] },
+    { ...payload, messages: [{ role: 'user', content: [{ type: 'image', source: { data: 'PRIVATE' } }] }] },
+    history({ type: 'thinking', thinking: 'PRIVATE', signature: 'YWJjZA==' }),
+    history({ type: 'redacted_thinking', data: 'opaque' }),
+    history({ type: 'tool_use', id: 'toolu_1', name: 'lookup', input: { account_number: 123456789012 } }),
+  ];
+  for (const body of cases) await withFixture(fakeFetch, async f => {
+    assert.deepEqual(await f.run(body, claudeCode), {});
+    assert.equal(f.aborted(), true);
+    assert.deepEqual(f.entries, []);
+  });
+});
+
 
 test('rejects unsupported binary, malformed fields, unsafe identifiers and oversized text', async () => {
   const call = args => ({ model: 'm', messages: [{ role: 'assistant', content: null, tool_calls: [{ id: 'id', type: 'function', function: { name: 'f', arguments: args } }] }] });

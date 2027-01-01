@@ -191,6 +191,151 @@ async function scrubPayload(payload: unknown, scope: RequestScope): Promise<Obje
   return result;
 }
 
+// The hooked Claude Code adapter supplies the actual Anthropic Messages body,
+// after it restores Pi's history. Validate protocol fields separately from text.
+function claudeCache(value: unknown) {
+  if (value === undefined) return;
+  const field = object(value);
+  keys(field, ["type", "ttl"]);
+  if (field.type !== "ephemeral" || (field.ttl !== undefined && field.ttl !== "5m" && field.ttl !== "1h")) throw Error("Unsupported cache control");
+}
+
+function claudeOutput(value: unknown) {
+  if (value === undefined) return;
+  const field = object(value);
+  keys(field, ["effort"]);
+  if (field.effort !== undefined && !["low", "medium", "high", "xhigh", "max"].some(level => level === field.effort)) throw Error("Unsupported effort");
+}
+
+async function claudeToolName(value: unknown, scope: RequestScope) {
+  // The adapter adds this routing prefix; only the tool's own name needs checking.
+  const prefix = "mcp__pi__";
+  if (typeof value === "string" && value.startsWith(prefix)) {
+    const name = value.slice(prefix.length);
+    if (!name) throw Error("Missing tool name");
+    await identifier(name, scope);
+  } else await identifier(value, scope);
+}
+
+async function claudeToolId(value: unknown, scope: RequestScope) {
+  // Anthropic-generated IDs must match byte-for-byte in tool_result. The detector
+  // treats their high-entropy suffix like a credential, so validate the token shape.
+  if (typeof value === "string" && /^toolu_[A-Za-z0-9]{20,40}$/.test(value)) return;
+  await identifier(value, scope);
+}
+
+async function claudeContent(value: unknown, scope: RequestScope, role: string, billing = false): Promise<unknown> {
+  if (typeof value === "string") return scrub(value, scope);
+  if (!Array.isArray(value)) throw Error("Unsupported Claude Code content");
+  return Promise.all(value.map(async (entry, index) => {
+    const block = object(entry);
+    claudeCache(block.cache_control);
+    switch (block.type) {
+      case "text":
+        keys(block, ["type", "text", "cache_control"]);
+        if (billing && index === 0 && typeof block.text === "string" &&
+            /^x-anthropic-billing-header: cc_version=\d{1,3}\.\d{1,3}\.\d{1,4}\.[0-9a-f]{3}; cc_entrypoint=pi-agent;$/.test(block.text)) return block;
+        return { ...block, text: await scrub(block.text, scope) };
+      case "tool_use":
+        if (role !== "assistant") break;
+        keys(block, ["type", "id", "name", "input", "cache_control"]);
+        await claudeToolId(block.id, scope);
+        await claudeToolName(block.name, scope);
+        return { ...block, input: await json(object(block.input), scope) };
+      case "tool_result":
+        if (role !== "user") break;
+        keys(block, ["type", "tool_use_id", "content", "is_error", "cache_control"]);
+        await claudeToolId(block.tool_use_id, scope);
+        if (block.is_error !== undefined && typeof block.is_error !== "boolean") throw Error("Unsupported tool result");
+        return { ...block, content: await claudeContent(block.content, scope, "tool") };
+      case "thinking":
+        if (role !== "assistant") break;
+        keys(block, ["type", "thinking", "signature"]);
+        // Anthropic verifies this block verbatim. If it needs masking, block the turn.
+        if (typeof block.signature !== "string" || !/^[A-Za-z0-9+/]{1,32000}={0,2}$/.test(block.signature)) throw Error("Invalid thinking signature");
+        await identifier(block.thinking, scope);
+        return block;
+    }
+    throw Error("Unsupported Claude Code content block");
+  }));
+}
+
+async function scrubClaudeCode(payload: unknown, scope: RequestScope): Promise<ObjectValue> {
+  const request = object(payload);
+  keys(request, ["model", "messages", "system", "tools", "metadata", "max_tokens", "thinking", "context_management", "output_config", "stream", "tool_choice", "temperature", "top_p", "cache_control"]);
+  if (typeof request.model !== "string" || !/^claude-[a-z\d-]{1,100}(?:\[1m\])?$/.test(request.model) || !Array.isArray(request.messages) ||
+      typeof request.max_tokens !== "number" || !Number.isSafeInteger(request.max_tokens) || request.max_tokens < 1 || request.max_tokens > 1_000_000 ||
+      (request.stream !== undefined && typeof request.stream !== "boolean")) throw Error("Unsupported Claude Code request");
+  for (const key of ["temperature", "top_p"]) {
+    const value = request[key];
+    if (value !== undefined && (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 1)) throw Error("Invalid sampling option");
+  }
+  claudeCache(request.cache_control);
+  claudeOutput(request.output_config);
+  if (request.thinking !== undefined) {
+    const field = object(request.thinking);
+    keys(field, ["type", "display", "budget_tokens"]);
+    if (field.type !== "adaptive" && field.type !== "disabled" && field.type !== "enabled") throw Error("Unsupported thinking mode");
+    if (field.display !== undefined && field.display !== "omitted" && field.display !== "summarized" && field.display !== "updates") throw Error("Unsupported thinking display");
+    if (field.budget_tokens !== undefined && (field.type !== "enabled" || typeof field.budget_tokens !== "number" || !Number.isSafeInteger(field.budget_tokens) || field.budget_tokens < 1 || field.budget_tokens >= request.max_tokens)) throw Error("Invalid thinking budget");
+  }
+  if (request.context_management !== undefined) {
+    const field = object(request.context_management);
+    keys(field, ["edits"]);
+    if (!Array.isArray(field.edits)) throw Error("Unsupported context management");
+    for (const edit of field.edits) {
+      const values = object(edit);
+      keys(values, ["type", "keep"]);
+      if (values.type !== "clear_thinking_20251015" || values.keep !== "all") throw Error("Unsupported context edit");
+    }
+  }
+  let metadata: { user_id: string } | undefined;
+  if (request.metadata !== undefined) {
+    const field = object(request.metadata);
+    keys(field, ["user_id"]);
+    // These are Claude subscription routing identifiers, not conversation text.
+    const id = object(JSON.parse(typeof field.user_id === "string" && field.user_id.length <= 300 ? field.user_id : "null"));
+    keys(id, ["device_id", "account_uuid", "session_id", "cc_entrypoint"]);
+    const uuid = (value: unknown) => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
+    if (id.cc_entrypoint !== "pi-agent" || typeof id.device_id !== "string" || !/^[0-9a-f]{64}$/.test(id.device_id) ||
+        !uuid(id.session_id) || (id.account_uuid !== "" && !uuid(id.account_uuid))) throw Error("Unsupported Claude metadata");
+    // Re-encode so duplicate JSON keys cannot hide unchecked bytes in the wire string.
+    metadata = { user_id: JSON.stringify(id) };
+  }
+  if (request.tool_choice !== undefined) {
+    const choice = object(request.tool_choice);
+    keys(choice, ["type", "name", "disable_parallel_tool_use"]);
+    if (choice.type === "tool") await claudeToolName(choice.name, scope);
+    else if ((choice.type !== "auto" && choice.type !== "any" && choice.type !== "none") || choice.name !== undefined) throw Error("Unsupported tool choice");
+    if (choice.disable_parallel_tool_use !== undefined && typeof choice.disable_parallel_tool_use !== "boolean") throw Error("Unsupported tool choice");
+  }
+  const result: ObjectValue = { ...request, messages: await Promise.all(request.messages.map(async value => {
+    const msg = object(value);
+    keys(msg, ["role", "content", "output_config"]);
+    if (msg.role !== "user" && msg.role !== "assistant" && msg.role !== "system") throw Error("Unsupported Claude Code role");
+    if (msg.output_config !== undefined && msg.role !== "system") throw Error("Unexpected output configuration");
+    claudeOutput(msg.output_config);
+    return { ...msg, content: await claudeContent(msg.content, scope, msg.role) };
+  })) };
+  if (metadata) result.metadata = metadata;
+  if (request.system !== undefined) result.system = await claudeContent(request.system, scope, "system", true);
+  if (request.tools !== undefined) {
+    if (!Array.isArray(request.tools)) throw Error("Unsupported Claude Code tools");
+    result.tools = await Promise.all(request.tools.map(async value => {
+      const tool = object(value);
+      keys(tool, ["type", "name", "description", "input_schema", "cache_control", "strict", "defer_loading"]);
+      if (tool.type !== undefined && tool.type !== "custom") throw Error("Unsupported Claude Code tool");
+      if ((tool.strict !== undefined && typeof tool.strict !== "boolean") ||
+          (tool.defer_loading !== undefined && typeof tool.defer_loading !== "boolean")) throw Error("Invalid tool option");
+      claudeCache(tool.cache_control);
+      await claudeToolName(tool.name, scope);
+      const schema = await json(object(tool.input_schema), scope, true);
+      return { ...tool, input_schema: schema, ...(tool.description === undefined ? {} : { description: await scrub(tool.description, scope) }) };
+    }));
+  }
+  return result;
+}
+
 // The text of the newest user prompt, or undefined for tool-result-only turns.
 function lastPrompt(payload: ObjectValue): { key: string; text: string } | undefined {
   const items = Array.isArray(payload.messages) ? payload.messages : Array.isArray(payload.input) ? payload.input : [];
@@ -411,6 +556,14 @@ const displayState = (state: ProtectionState): keyof typeof icons =>
 const withHealth = (state: ProtectionState, health: Health): ProtectionState =>
   state.kind === "active" || state.kind === "init" ? { ...state, health } : state;
 
+const CLAUDE_PAYLOAD_API = "claude-code-stream-json-on-payload-v1";
+const supportsClaudePayload = (model: ExtensionContext["model"]) =>
+  model?.provider === "claude-code" && model.api === CLAUDE_PAYLOAD_API && model.baseUrl === "process://claude-code";
+// Upstream adapters without the hook must be stopped before they dispatch.
+const isLegacyClaude = (model: ExtensionContext["model"]) =>
+  (model?.provider === "claude-code" || model?.api === "claude-code-stream-json" || model?.api === CLAUDE_PAYLOAD_API) && !supportsClaudePayload(model);
+const CLAUDE_CODE_BLOCKED = "Neuralyzer cannot scrub Claude Code with this adapter. Switch to a supported model or install the hooked adapter.";
+
 function configureNeuralyzer(pi: ExtensionAPI, hostVersion: () => Promise<string | undefined>) {
   const visibility = process.env.NEURALYZER_STATUS;
   // Until Pi supplies launch flags, never let a request bypass scrubbing.
@@ -440,11 +593,14 @@ function configureNeuralyzer(pi: ExtensionAPI, hostVersion: () => Promise<string
     previous?.revoke(endedOff ? reason : undefined);
   }
 
+  const shownStatus = (ctx: ExtensionContext) =>
+    isEnabled(protection) && isLegacyClaude(ctx.model) ? "Blocked" : displayState(protection);
+
   function renderStatus(ctx: ExtensionContext) {
     // A stale UI must never cause a request hook to throw and send the original.
     try {
       if (protection.kind === "closed" || ctx.mode !== "tui") return;
-      const shown = displayState(protection);
+      const shown = shownStatus(ctx);
       const locked = isLocked(protection);
       const hidden = visibility === "none" || (shown === "Off" && visibility !== "all");
       const icon = locked && shown === "On" ? "🔒" : icons[shown];
@@ -461,6 +617,10 @@ function configureNeuralyzer(pi: ExtensionAPI, hostVersion: () => Promise<string
   }
 
   async function check(ctx: ExtensionContext) {
+    if (isLegacyClaude(ctx.model)) {
+      renderStatus(ctx);
+      return;
+    }
     status(ctx, "Checking");
     const generation = statusGeneration;
     try {
@@ -505,6 +665,20 @@ function configureNeuralyzer(pi: ExtensionAPI, hostVersion: () => Promise<string
     if (!active) renderStatus(ctx);
     else if (ctx.mode === "tui") await check(ctx);
   });
+  pi.on("model_select", async (_event, ctx) => {
+    if (ctx.mode === "tui" && protection.kind === "active" && protection.health === "Checking") await check(ctx);
+    else renderStatus(ctx);
+  });
+
+  function blockClaudeCode(ctx: ExtensionContext) {
+    if (!isEnabled(protection) || !isLegacyClaude(ctx.model)) return;
+    ctx.abort();
+    renderStatus(ctx);
+    try { ctx.ui.notify(CLAUDE_CODE_BLOCKED, "error"); } catch { /* A stale UI cannot undo the abort. */ }
+  }
+
+  pi.on("before_agent_start", (_event, ctx) => blockClaudeCode(ctx));
+  pi.on("context_with_system", (_event, ctx) => blockClaudeCode(ctx));
 
   async function choose(ctx: ExtensionContext) {
     if (protection.kind === "closed" || choosing || ctx.mode !== "tui" || !ctx.hasUI) return;
@@ -518,12 +692,13 @@ function configureNeuralyzer(pi: ExtensionAPI, hostVersion: () => Promise<string
       return;
     }
     if (protection.kind === "active" && protection.locked) {
-      ctx.ui.notify(`Neuralyzer: ${protection.health}. --neuralyzer keeps Neuralyzer on for this run.`, "info");
+      ctx.ui.notify(isLegacyClaude(ctx.model) ? CLAUDE_CODE_BLOCKED :
+        `Neuralyzer: ${protection.health}. --neuralyzer keeps Neuralyzer on for this run.`, "info");
       return;
     }
     choosing = true;
     try {
-      const selection = await ctx.ui.select(`Neuralyzer: ${displayState(protection)}`, isEnabled(protection) ? ["On", "Off"] : ["Off", "On"]);
+      const selection = await ctx.ui.select(`Neuralyzer: ${shownStatus(ctx)}`, isEnabled(protection) ? ["On", "Off"] : ["Off", "On"]);
       if (!idle() || isLocked(protection)) return;
       if (selection === "Off" && isEnabled(protection)) {
         const confirmed = await ctx.ui.confirm("Turn Neuralyzer off for this session?",
@@ -618,9 +793,11 @@ export const createNeuralyzer = (hostVersion: () => Promise<string | undefined>)
     let active: Extract<SessionState, { kind: "active" }> | undefined;
     try {
       if (controls.unsupported()) throw Error("Unsupported Pi");
+      if (isLegacyClaude(ctx.model)) throw Error(CLAUDE_CODE_BLOCKED);
+      const claude = supportsClaudePayload(ctx.model);
       // The local provider already scrubs; combining both paths would mask twice.
       // Match pi/guard.mjs destination(): reject malformed, non-HTTP(S), and loopback port-8787 URLs.
-      if (ctx.model?.baseUrl !== undefined) {
+      if (!claude && ctx.model?.baseUrl !== undefined) {
         const url = new URL(ctx.model.baseUrl);
         if (!["https:", "http:"].includes(url.protocol) ||
             (url.port === "8787" && ["localhost", "127.0.0.1"].includes(url.hostname))) {
@@ -637,7 +814,7 @@ export const createNeuralyzer = (hostVersion: () => Promise<string | undefined>)
       const signal = ctx.signal ? AbortSignal.any([ctx.signal, scope.signal]) : scope.signal;
       const requestScope: RequestScope = { session: id, issued: new Set(active.issued), signal, results: new Map() };
       try {
-        const result = await scrubPayload(event.payload, requestScope);
+        const result = await (claude ? scrubClaudeCode : scrubPayload)(event.payload, requestScope);
         if (controls.closed()) throw Error("Pi session closed");
         for (const match of JSON.stringify(result).matchAll(ALIAS)) active.issued.add(match[0]);
         try {

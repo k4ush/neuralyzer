@@ -66,6 +66,8 @@ The flag locks scrubbing on for the whole run (🔒). Plain `pi` starts with scr
 
 If scrubbing fails, the extension blocks the request. If the local session expires, start a new Pi session.
 
+To scrub text requests through `claude-code`, use the [k4ush adapter fork](https://github.com/k4ush/pi-claude-code) with the payload hook. Older adapters are blocked while Neuralyzer is on. Images, attachments and unrecognized request fields are blocked rather than sent unchanged.
+
 The extension covers supported chat requests only. Other extensions, tools and background tasks can send text independently. Pi history can contain the originals, and your provider can still link requests to your account.
 
 [MIT License](LICENSE)

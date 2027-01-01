@@ -77,6 +77,13 @@ function fixture(t, { locked = false, shortcut, config, ready = true, visibility
       await handlers.session_start({ reason: 'reload' }, ctx);
     },
     command: () => commands.neuralyzer.handler('', ctx),
+    async selectModel(model) {
+      const previousModel = ctx.model;
+      ctx.model = model;
+      await handlers.model_select({ model, previousModel, source: 'set' }, ctx);
+    },
+    beforeAgentStart: () => handlers.before_agent_start({ prompt: 'synthetic' }, ctx),
+    beforeModelCall: () => handlers.context_with_system({ messages: [] }, ctx),
     request: () => handlers.before_provider_request({ payload: { model: 'm', messages: [{ role: 'user', content: 'synthetic' }] } }, ctx),
     choose(value) { selection = value; },
     confirm(value) { confirmation = value; },
@@ -102,6 +109,44 @@ async function turnOn(f) {
   f.choose('On');
   await f.command();
 }
+
+const claudeCode = { provider: 'claude-code', api: 'claude-code-stream-json' };
+
+test('locked Claude Code sessions show Blocked and abort before starting a turn', async t => {
+  const f = fixture(t, { locked: true });
+  f.ctx.model = claudeCode;
+  await f.start();
+  status(f, 'Blocked');
+  assert.equal(f.calls.length, 0);
+  await f.beforeAgentStart();
+  assert.equal(f.aborted, true);
+  assert.match(f.notices.at(-1), /Claude Code.*switch/i);
+});
+
+test('switching to Claude Code blocks the next model call and switching away restores On', async t => {
+  const f = fixture(t);
+  await turnOn(f);
+  await f.selectModel(claudeCode);
+  status(f, 'Blocked');
+  await f.beforeModelCall();
+  assert.equal(f.aborted, true);
+  await f.selectModel({ provider: 'openai-codex', api: 'openai-codex-responses' });
+  status(f, 'On');
+});
+
+test('Claude Code sends normally while off, but turning Neuralyzer on blocks it', async t => {
+  const f = fixture(t);
+  f.ctx.model = claudeCode;
+  await f.start();
+  await f.beforeAgentStart();
+  assert.equal(f.aborted, false);
+  f.choose('On');
+  await f.command();
+  status(f, 'Blocked');
+  assert.equal(f.calls.length, 0);
+  await f.beforeAgentStart();
+  assert.equal(f.aborted, true);
+});
 
 test('ordinary sessions start off without a footer or service request', async t => {
   const f = fixture(t);
