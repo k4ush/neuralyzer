@@ -1,5 +1,8 @@
 # Neuralyzer
 
+<img width="600" height="600" style="text-align:center;" alt="neuralyzer" src="https://github.com/user-attachments/assets/60c9fb04-31bb-49e6-84b4-66b04b7e0b6b" />
+
+
 Neuralyzer runs a privacy model on your Mac. Give it a prompt and it hands you back the same prompt with personal details replaced by placeholders. Once installed, it starts with one command and works entirely offline.
 
 Say you want help writing an email:
