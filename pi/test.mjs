@@ -187,6 +187,32 @@ test('fails closed on unreviewed Claude Code fields and signed thinking that wou
 });
 
 
+test('tool schema field names pass even when the detector would mask them', async () => {
+  // The detector remembers entities across a session and can later mask plain field names.
+  const detector = (url, opts) => {
+    if (url.endsWith('/scrub') && JSON.parse(opts.body).text === 'noMcp') return Promise.resolve(Response.json({ text: '[OCCUPATION_1]' }));
+    return fakeFetch(url, opts);
+  };
+  await withFixture(detector, async f => {
+    const codex = { provider: 'openai-codex', api: 'openai-codex-responses' };
+    const parameters = { type: 'object', required: ['noMcp'], properties: { noMcp: { type: 'boolean' } } };
+    const call = 'call_0123456789abcdef0123456789abcdef';
+    const request = args => ({ model: 'gpt-6.3-astra', input: [
+      { type: 'additional_tools', role: 'developer', tools: [{ type: 'function', name: 'subagent', description: 'Run', parameters }] },
+      { role: 'user', content: 'Email PRIVATE' },
+      { type: 'function_call', call_id: call, name: 'subagent', arguments: JSON.stringify(args) },
+      { type: 'function_call_output', call_id: call, output: 'done' },
+    ] });
+    const result = await f.run(request({ noMcp: true }), codex);
+    assert.deepEqual(result.input[0].tools[0].parameters, parameters);
+    assert.equal(result.input[2].arguments, '{"noMcp":true}');
+    assert.equal(f.aborted(), false);
+    // Argument keys the tools do not declare still go through the detector.
+    assert.deepEqual(await f.run(request({ noMcp: true, PRIVATE: true }), codex), {});
+    assert.equal(f.aborted(), true);
+  });
+});
+
 test('a provider switch replays masked history, native tools and signed thinking safely', async () => {
   const tools = JSON.parse(readFileSync(new URL('../tests/pi-real/tools.json', import.meta.url), 'utf8'));
   assert.equal(tools.length, 12);

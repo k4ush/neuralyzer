@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { scrubCodex } from "./codex.ts";
 import { scrubOpenRouter } from "./openrouter.ts";
-import { isToolCallId, keys, object, toolArgs, toolSchema, type Scrubber } from "./scrubber.ts";
+import { declaredFields, isToolCallId, keys, object, toolArgs, toolSchema, type Scrubber } from "./scrubber.ts";
 
 type ObjectValue = Record<string, unknown>;
 type SessionId = string & { readonly __brand: "SessionId" };
@@ -25,6 +25,7 @@ type RequestScope = {
   issued: ReadonlySet<string>;
   signal: AbortSignal;
   results: Map<string, Promise<string>>;
+  fields?: ReadonlySet<string>;
   tail?: Promise<string>;
 };
 
@@ -95,6 +96,7 @@ function requestScrubber(scope: RequestScope): Scrubber {
     identifier: value => identifier(value, scope),
     schema: value => toolSchema(object(value), scrubber),
     args: (value, name) => toolArgs(object(value), scrubber, typeof name === "string" && /^[a-z_]+$/.test(name) ? name : ""),
+    fields: scope.fields,
   };
   return scrubber;
 }
@@ -845,7 +847,11 @@ export const createNeuralyzer = (hostVersion: () => Promise<string | undefined>)
       if (controls.closed()) throw Error("Pi session closed");
       const scope = new AbortController();
       const signal = ctx.signal ? AbortSignal.any([ctx.signal, scope.signal]) : scope.signal;
-      const requestScope: RequestScope = { session: id, issued: new Set(active.issued), signal, results: new Map() };
+      const request = object(event.payload);
+      const inline = Array.isArray(request.input) ? request.input.filter(item => object(item).type === "additional_tools") : [];
+      const requestScope: RequestScope = {
+        session: id, issued: new Set(active.issued), signal, results: new Map(), fields: declaredFields([request.tools, inline]),
+      };
       try {
         const model = ctx.model;
         let result: ObjectValue;

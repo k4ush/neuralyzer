@@ -3,6 +3,8 @@ export type Scrubber = {
   identifier(value: unknown): Promise<string>;
   schema(value: unknown): Promise<unknown>;
   args(value: unknown, toolName?: unknown): Promise<unknown>;
+  // Property names declared by this request's tool schemas.
+  fields?: ReadonlySet<string>;
 };
 
 export function object(value: unknown): Record<string, unknown> {
@@ -25,6 +27,27 @@ export function isToolCallId(value: unknown): boolean {
   );
 }
 
+// Tool schemas come from installed extensions, not the conversation. The detector
+// remembers entities across a session and can later mask ordinary field names
+// such as `noMcp`, so field names are checked by shape instead.
+const fieldName = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+
+export function declaredFields(tools: unknown): Set<string> {
+  const fields = new Set<string>();
+  const visit = (value: unknown, depth: number): void => {
+    if (depth > 64 || value === null || typeof value !== "object") return;
+    if (Array.isArray(value)) { for (const item of value) visit(item, depth + 1); return; }
+    for (const [key, item] of Object.entries(value)) {
+      if (key === "properties" && item !== null && typeof item === "object" && !Array.isArray(item)) {
+        for (const name of Object.keys(item)) if (fieldName.test(name)) fields.add(name);
+      }
+      visit(item, depth + 1);
+    }
+  };
+  visit(tools, 0);
+  return fields;
+}
+
 // JSON Schema keywords are protocol, unlike property names and example values.
 const limits = new Set(["minLength", "maxLength", "minItems", "maxItems", "minProperties", "maxProperties", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"]);
 const schemaMaps = new Set(["properties", "patternProperties", "definitions", "$defs", "dependentSchemas"]);
@@ -44,7 +67,7 @@ export async function toolSchema(value: unknown, scrub: Scrubber, depth = 0): Pr
     }
     if (schemaMaps.has(key)) {
       const fields = await Promise.all(Object.entries(object(item)).map(async ([name, child]) =>
-        [await scrub.identifier(name), await toolSchema(child, scrub, depth + 1)]));
+        [fieldName.test(name) ? name : await scrub.identifier(name), await toolSchema(child, scrub, depth + 1)]));
       return [key, Object.fromEntries(fields)];
     }
     if (schemaLists.has(key) || (key === "items" && Array.isArray(item))) {
@@ -52,6 +75,7 @@ export async function toolSchema(value: unknown, scrub: Scrubber, depth = 0): Pr
       return [key, await Promise.all(item.map(child => toolSchema(child, scrub, depth + 1)))];
     }
     if (subschemas.has(key)) return [key, await toolSchema(item, scrub, depth + 1)];
+    if (key === "required" && Array.isArray(item) && item.every(name => typeof name === "string" && fieldName.test(name))) return [key, item];
     if (key === "description" || key === "title") return [key, await scrub.text(item)];
     // Pi encodes the path control-character exclusion as a Unicode range.
     if (key === "pattern" && item === String.raw`^[^\u0000-\u001F\u007F]+$`) return [key, item];
@@ -91,7 +115,7 @@ export async function toolArgs(value: unknown, scrub: Scrubber, path: string, de
   }
   if (Array.isArray(value)) return Promise.all(value.map(item => toolArgs(item, scrub, `${path}[]`, depth + 1)));
   const fields = await Promise.all(Object.entries(object(value)).map(async ([key, item]) => {
-    await scrub.identifier(key);
+    if (!scrub.fields?.has(key)) await scrub.identifier(key);
     const next = /^[A-Za-z_]+$/.test(key) ? `${path}.${key}` : "";
     return [key, await toolArgs(item, scrub, next, depth + 1)];
   }));
